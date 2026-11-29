@@ -1774,7 +1774,8 @@ function RequestDataState({ error, retry }) {
   return <div className="fleet-data-state" role={error ? "alert" : "status"}>
     <strong>{error ? "Live request data is unavailable" : "Loading live requests…"}</strong>
     <p>{error ? "Counts are hidden until the latest requests can be checked. Retrying automatically." : "Checking current vehicle status before displaying counts."}</p>
-    {error && <button type="button" onClick={() => { void retry?.().catch(() => {}); }}><RotateCcw /> Retry</button>}
+    {error && <p>{error}</p>}
+    {error && <button type="button" onClick={() => { void Promise.resolve().then(() => retry?.()).catch(() => {}); }}><RotateCcw /> Retry</button>}
   </div>;
 }
 
@@ -12432,7 +12433,9 @@ function App() {
       return [];
     }
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    // Allow pool acquisition plus the server's bounded feed and remarks reads.
+    // The refresh watcher serializes polls while this request is in progress.
+    const timeout = window.setTimeout(() => controller.abort(), 45_000);
     try {
       if (responseCache.token !== session.token) { responseCache.token = session.token; responseCache.etag = ""; }
       const response = await fetch(`/api/requests?t=${Date.now()}${generalScope?`&scope=${generalScope.toLowerCase()}`:""}`, {
@@ -12449,7 +12452,17 @@ function App() {
         });
         return requests;
       }
-      if (!response.ok) throw Object.assign(new Error([401, 403].includes(response.status) ? "Sign in again or check your dashboard access." : "Could not load requests"), {status: response.status});
+      if (!response.ok) {
+        const messages = {
+          401: "Your session has expired. Sign in again to load requests.",
+          403: "Request access was denied. Check your assigned permissions and required Telegram membership.",
+          429: "The server is handling too many requests. Retrying automatically.",
+          502: "The request server is temporarily unavailable. Retrying automatically.",
+          503: "The request server is busy or temporarily unavailable. Retrying automatically.",
+          504: "The request server timed out. Retrying automatically.",
+        };
+        throw Object.assign(new Error(messages[response.status] || `Could not load requests (HTTP ${response.status}). Retrying automatically.`), {status: response.status});
+      }
       const data = await response.json();
       if (!Array.isArray(data)) throw new Error("Invalid request data received");
       if (loadSequence === requestLoadSequence.current) {
@@ -12460,6 +12473,8 @@ function App() {
       }
       return data;
     } catch (error) {
+      if (error.name === "AbortError") error = new Error("Request loading timed out after 45 seconds. Retrying automatically.");
+      else if (error instanceof TypeError) error = new Error("Could not connect to the request server. Check your connection; retrying automatically.");
       if (loadSequence === requestLoadSequence.current) {
         if ([401, 403].includes(error.status)) {
           responseCache.etag = "";

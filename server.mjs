@@ -389,7 +389,9 @@ const sessionStore=createSessionStore(pool,{cleanup:async()=>({skipped:true,reas
 const authSessionStore=createSessionStore(authPool,{cleanup:async()=>({skipped:true,reason:'Historical session cleanup requires owner WhatsApp OTP approval; security token expiry remains active.'})});
 const dashboardSessionStore=createSessionStore(dashboardReadPool);
 function selectDashboardReadPool(req,res,next){
-  if(req.method==='GET'&&(req.path==='/api/dashboard/equipment'||req.path==='/api/lmv-fleet'||(req.path==='/api/requests'&&req.query.scope==='dashboard'))){
+  // Managers use the full workflow feed (without scope=dashboard). Protect its
+  // authentication, membership, scope and data reads from background-job load too.
+  if(req.method==='GET'&&(req.path==='/api/dashboard/equipment'||req.path==='/api/lmv-fleet'||req.path==='/api/requests')){
     req.dashboardReadPool=dashboardReadPool;
     req.dashboardSessionStore=dashboardSessionStore;
   }

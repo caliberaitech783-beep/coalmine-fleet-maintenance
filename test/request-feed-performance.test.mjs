@@ -262,9 +262,9 @@ test('the requests route shares the feed and business writes clear it', () => {
 
 test('dashboard requests can authenticate and load when the shared pool is saturated', async () => {
   const overloaded = () => { throw new Error('Shared pool is saturated'); };
-  const session = {role:'super', login:'test-admin'};
+  const session = {role:'super', login:'test-admin', permissions:{adminLevel:'Manager'}};
   const dashboardSessionStore = {get: async token => token === 'valid-session' ? session : null};
-  const records = [{ref:'REQ-1'}];
+  const records = [{ref:'REQ-1',site:'Assigned site'}, {ref:'OTHER-SITE',site:'Other site'}];
   const dashboardReadPool = {query: async () => ({rows:records})};
   const select = new Function('dashboardReadPool', 'dashboardSessionStore',
     server.slice(server.indexOf('function selectDashboardReadPool('), server.indexOf('app.use(selectDashboardReadPool);')) +
@@ -285,6 +285,10 @@ test('dashboard requests can authenticate and load when the shared pool is satur
     currentDataRevisions:async (_keys, client) => {assert.equal(client,dashboardReadPool);return {};},
     attachDailyRemarks:async (rows, client) => {assert.equal(client,dashboardReadPool);return rows;},
     requestsVisibleToSession:rows => rows,
+    currentUserRecord:async (_session,client) => {assert.equal(client,dashboardReadPool);return {site:'Assigned site'};},
+    assignedUserSiteName:user => user.site,
+    managerReportScope:user => ({sites:[user.site]}),
+    reportScopeIncludesSite:(scope,site) => scope.sites.includes(site),
   };
   const start = server.indexOf("app.get('/api/requests',requireSession");
   const route = server.slice(start, server.indexOf('\n});', start) + 4);
@@ -298,11 +302,22 @@ test('dashboard requests can authenticate and load when the shared pool is satur
   req.session = await readSession(req);
   assert.equal(req.session, session);
   const rows = await new Promise((resolve, reject) => handler(req, {json:resolve}, reject));
-  assert.deepEqual(rows, records);
+  assert.deepEqual(rows, [records[0]], 'manager scope remains enforced on the reserved pool');
+  for (const scope of [undefined,'workflow']) {
+    const managerRequest=request(scope);
+    managerRequest.session=await readSession(managerRequest);
+    const managerRows=await new Promise((resolve,reject)=>handler(managerRequest,{json:resolve},reject));
+    assert.deepEqual(managerRows,[records[0]],'the full manager feed loads despite a saturated shared pool');
+    assert.equal(await readSession(request(scope,'unknown-token')),null);
+  }
   assert.equal(await readSession(request('dashboard','unknown-token')), null);
   allowed = false;
   await assert.rejects(readSession(request('dashboard')), {status:403,code:'TELEGRAM_MEMBERSHIP_REQUIRED'});
-  await assert.rejects(readSession(request('workflow')), /Shared pool is saturated/);
+  await assert.rejects(readSession(request('workflow')), {status:403,code:'TELEGRAM_MEMBERSHIP_REQUIRED'});
+  const write={method:'POST',path:'/api/requests',query:{},headers:{authorization:'Bearer valid-session'}};
+  select(write,{},()=>{});
+  assert.equal(write.dashboardReadPool,undefined,'writes remain on their original pool');
+  await assert.rejects(readSession(write), /Shared pool is saturated/);
 });
 
 test('a click never waits for WhatsApp delivery to Meta', () => {
