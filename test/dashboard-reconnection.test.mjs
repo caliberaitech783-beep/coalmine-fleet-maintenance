@@ -35,6 +35,30 @@ function adminLoader() {
   return {load, reply: next => {result = next;}, state: () => state, rows: () => rows};
 }
 
+test("workflow loading allows bounded server reads and reports a useful timeout", async () => {
+  const block = source.slice(source.indexOf("  const loadRequests = async () =>", source.indexOf("function App(")), source.indexOf("  const requestsLoaded =", source.indexOf("function App(")));
+  let state, budget;
+  const load = new Function("fetch", "window", "session", "requestLoadSequence", "setRequests", "setRequestState", `${block}; return loadRequests;`)(
+    async (_url, {signal}) => new Promise((_resolve,reject) => signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), {name:"AbortError"})))),
+    {setTimeout:(callback,ms)=>{budget=ms;return setTimeout(callback,0);},clearTimeout},
+    {token:"manager"}, {current:0}, () => {}, update => {state=typeof update === "function" ? update(state || {}) : update;},
+  );
+  await assert.rejects(load(), /timed out after 45 seconds/);
+  assert.equal(budget,45_000);
+  assert.match(state.error,/timed out after 45 seconds/);
+});
+
+test("initial failure displays the reason and retry safely handles synchronous callbacks", async () => {
+  const component = source.slice(source.indexOf("function RequestDataState("), source.indexOf("function ConnectionRecoveryNotice("));
+  const {code} = await transformWithOxc(component, "request-state.jsx", {jsx:{runtime:"classic"}});
+  const State = new Function("React", "RotateCcw", `${code}; return RequestDataState;`)(React, () => null);
+  const html = renderToStaticMarkup(React.createElement(State,{error:"Request access was denied.",retry:()=>{}}));
+  assert.match(html,/Request access was denied\./);
+  const element=State({error:"Offline",retry:()=>{throw new Error("Offline");}});
+  element.props.children.at(-1).props.onClick();
+  await new Promise(resolve=>setImmediate(resolve));
+});
+
 for (const failure of ["network", "timeout", "503", "invalid"]) test(`admin ${failure} refresh retains previous rows and time and recovers`, async () => {
   const app = adminLoader();
   const rows = [{ref: "EXISTING", status: "Open"}];
