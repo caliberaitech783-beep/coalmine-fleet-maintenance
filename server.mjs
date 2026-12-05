@@ -179,7 +179,7 @@ import {VEHICLE_TRANSFER_STATUS,applyAcceptedVehicleTransfer,transfersWithDoorNu
 import {legacyEtcRepairPlan,legacyEtcRepairReason} from './legacy-etc-repair.mjs';
 import {SHIFT_MASTER_DEFAULTS,normalizeShiftRecord,shiftIdentity} from './shift-master.mjs';
 import {requestShiftLabel} from './request-shift.mjs';
-import {REQUEST_CORRECTION_STATUS,REQUEST_CORRECTION_TYPES,canManagePendingCorrection,canDeletePendingCorrection,normalizeRequestCorrectionChanges,requestCorrectionChangedFields,requestCorrectionFields,requestCorrectionReviewRemarkError,requestCorrectionSnapshot,requestCorrectionTimelineFields,requestCorrectionType,requestCorrectionTypesForManagerRoles,requestCorrectionValidationError} from './request-correction-policy.mjs';
+import {REQUEST_CORRECTION_STATUS,REQUEST_CORRECTION_TYPES,canManagePendingCorrection,canDeletePendingCorrection,normalizeRequestCorrectionChanges,requestCorrectionChangedFields,requestCorrectionFields,requestCorrectionReviewRemarkError,requestCorrectionSnapshot,requestCorrectionAssignments,requestCorrectionTimelineFields,requestCorrectionType,requestCorrectionTypesForManagerRoles,requestCorrectionValidationError} from './request-correction-policy.mjs';
 import {jsonEntityTag,requestEtagMatches} from './response-etag.mjs';
 import {isRequestAlertSuppressedUser,isRequestLifecycleAlert} from './whatsapp-recipient-policy.mjs';
 
@@ -6965,6 +6965,7 @@ const requestCorrectionSourceProjection=`id AS "timelineRequestId",reference,sit
   accepted_at AS "acceptedAt",accepted_by AS "acceptedBy",expected_completion_at AS "expectedCompletionAt",
   closed_at AS "closedAt",closed_by AS "closedBy",maintenance_work AS "maintenanceWork",delayed_reason AS "delayedReason",
   verified_at AS "verifiedAt",verified_by AS "verifiedBy",first_trip_done AS "firstTripDone",first_trip_at AS "firstTripAt",first_trip_by AS "firstTripBy",
+  opening_meter_readings AS "openingMeterReadings",closing_meter_readings AS "closingMeterReadings",
   closing_meter_reading AS "closingMeterReading",NOW() AS "timelineRecordedAt"`;
 
 async function requestCorrectionAccessContext(session,client=pool){
@@ -7249,13 +7250,8 @@ function registerRequestCorrectionRoutes(){
     const timelineKey={startedAt:'start',acceptedAt:'acceptedAt',expectedCompletionAt:'expectedCompletionAt',closedAt:'closedAt',firstTripAt:'firstTripAt',verifiedAt:'verifiedAt'};
     const timelineChanges=Object.fromEntries(Object.entries(correction.proposedChanges).filter(([key])=>timelineKey[key]).map(([key,value])=>[timelineKey[key],value||null]));
     validateRequestTimelineChange(before,timelineChanges,{now:before.timelineRecordedAt,userEntered:Object.keys(timelineChanges).filter((key)=>key!=='expectedCompletionAt')});
-    const fields=requestCorrectionFields(correction.correctionType).filter((field)=>Object.prototype.hasOwnProperty.call(correction.proposedChanges,field.key));
     const values=[];
-    const assignments=fields.map((field)=>{
-      values.push(correction.proposedChanges[field.key]===''&&field.kind==='datetime'?null:correction.proposedChanges[field.key]);
-      const cast=field.kind==='datetime'?'::timestamptz':field.kind==='boolean'?'::boolean':'';
-      return `${field.column}=$${values.length}${cast}`;
-    });
+    const assignments=requestCorrectionAssignments(correction.correctionType,correction.proposedChanges,before,values);
     values.push(correction.requestReference);
     await client.query(`UPDATE maintenance_requests SET ${assignments.join(',')} WHERE reference=$${values.length}`,values);
     const timelineEvents=requestCorrectionTimelineFields(correction.correctionType,correction.proposedChanges);

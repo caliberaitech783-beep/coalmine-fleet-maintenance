@@ -44,6 +44,8 @@ export const REQUEST_CORRECTION_TYPES=Object.freeze({
   maintenanceAcceptance:{
     label:'Maintenance acceptance',
     fields:[
+      {key:'openingHmr',label:'Opening HMR',column:'opening_meter_readings',meter:'HMR',stage:'opening',kind:'meter'},
+      {key:'openingKmr',label:'Opening KMR',column:'opening_meter_readings',meter:'KMR',stage:'opening',kind:'meter'},
       {key:'acceptedAt',label:'Maintenance acceptance date & time',column:'accepted_at',kind:'datetime'},
       {key:'acceptedBy',label:'Accepted by',column:'accepted_by',kind:'text',max:200},
       {key:'expectedCompletionAt',label:'Expected completion date & time',column:'expected_completion_at',kind:'datetime'},
@@ -52,6 +54,8 @@ export const REQUEST_CORRECTION_TYPES=Object.freeze({
   onRoad:{
     label:'Maintenance On Road entry',
     fields:[
+      {key:'closingHmr',label:'Closing HMR',column:'closing_meter_readings',meter:'HMR',stage:'closing',kind:'meter'},
+      {key:'closingKmr',label:'Closing KMR',column:'closing_meter_readings',meter:'KMR',stage:'closing',kind:'meter'},
       {key:'closedAt',label:'On Road date & time',column:'closed_at',kind:'datetime'},
       {key:'closedBy',label:'Closed by',column:'closed_by',kind:'text',max:200},
       {key:'maintenanceWork',label:'Maintenance work completed',column:'maintenance_work',kind:'textarea',max:4000},
@@ -109,7 +113,7 @@ export function requestCorrectionFields(type){
 export function requestCorrectionSnapshot(row={},type){
   return Object.fromEntries(requestCorrectionFields(type).map((field)=>[
     field.key,
-    field.kind==='datetime'&&row[field.key] instanceof Date?row[field.key].toISOString():field.kind==='boolean'?row[field.key]===true:String(row[field.key]??''),
+    field.kind==='datetime'&&row[field.key] instanceof Date?row[field.key].toISOString():field.kind==='boolean'?row[field.key]===true:String(requestCorrectionFieldValue(row,field.key)??''),
   ]));
 }
 
@@ -172,4 +176,28 @@ export function requestCorrectionChangedFields(type,original={},proposed={}){
 export function requestCorrectionTimelineFields(type,proposed={}){
   const timelineMap={startedAt:'start',acceptedAt:'acceptedAt',expectedCompletionAt:'expectedCompletionAt',closedAt:'closedAt',firstTripAt:'firstTripAt',verifiedAt:'verifiedAt'};
   return requestCorrectionFields(type).filter((field)=>Object.prototype.hasOwnProperty.call(proposed,field.key)&&timelineMap[field.key]).map((field)=>timelineMap[field.key]);
+}
+
+// Preserve typed meter identity; a legacy scalar belongs only to its saved meter type.
+export function requestCorrectionFieldValue(row={},key){
+  const field=Object.values(REQUEST_CORRECTION_TYPES).flatMap(type=>type.fields).find(field=>field.key===key);
+  if(!field?.meter)return row[key]??'';
+  return row[`${field.stage}MeterReadings`]?.[field.meter]??(row.meterType===field.meter?row[`${field.stage}MeterReading`]:'')??'';
+}
+
+export function requestCorrectionAssignments(type,changes={},before={},values=[]){
+  const assignments=[],maps=new Map();
+  for(const field of requestCorrectionFields(type).filter(field=>Object.hasOwn(changes,field.key))){
+    const value=changes[field.key];
+    if(field.meter){
+      const map=maps.get(field.column)||{};map[field.meter]=value;maps.set(field.column,map);
+      if(before.meterType===field.meter){values.push(value);assignments.push(`${field.stage}_meter_reading=$${values.length}`);}
+    }else{
+      values.push(value===''&&field.kind==='datetime'?null:value);
+      const cast=field.kind==='datetime'?'::timestamptz':field.kind==='boolean'?'::boolean':'';
+      assignments.push(`${field.column}=$${values.length}${cast}`);
+    }
+  }
+  for(const [column,map] of maps){values.push(JSON.stringify(map));assignments.push(`${column}=COALESCE(${column},'{}'::jsonb) || $${values.length}::jsonb`);}
+  return assignments;
 }

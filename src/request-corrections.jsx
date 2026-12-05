@@ -2,7 +2,7 @@ import {useNavigationState} from './navigation-state.jsx';
 import { compressImageDataUrl } from "../media-policy.mjs";
 import React,{useEffect,useMemo,useState} from 'react';
 import {CheckCircle2,Eye,ImageUp,LockKeyhole,Pencil,RefreshCw,Search,Send,ShieldCheck,Trash2,X} from 'lucide-react';
-import {REQUEST_CORRECTION_STATUS,REQUEST_CORRECTION_TYPES,requestCorrectionFields,requestCorrectionReviewRemarkError} from '../request-correction-policy.mjs';
+import {REQUEST_CORRECTION_STATUS,REQUEST_CORRECTION_TYPES,requestCorrectionFields,requestCorrectionFieldValue,requestCorrectionReviewRemarkError} from '../request-correction-policy.mjs';
 import SearchableSelect from './searchable-select.jsx';
 import RequestTimelineButton from './request-timeline.jsx';
 import './request-corrections.css';
@@ -10,7 +10,7 @@ import {TwelveHourDateTimeInput} from './twelve-hour-input.jsx';
 
 const requestValue=(request,key)=>{
   const aliases={startedAt:'start',superiorName:'superior'};
-  return request?.[key]??request?.[aliases[key]]??'';
+  return request?.[key]??request?.[aliases[key]]??requestCorrectionFieldValue(request,key);
 };
 const localInputValue=(value)=>{
   const text=String(value||'').trim();
@@ -43,7 +43,7 @@ function CorrectionField({field,value,onChange,options=[]}){
   if(field.kind==='textarea')return <label><span>{field.label}</span><textarea value={value??''} onChange={(event)=>onChange(event.target.value)} rows="3" /></label>;
   if(field.kind==='select')return <label><span>{field.label}</span><select value={value??''} onChange={(event)=>onChange(event.target.value)}>{field.options.map((option)=><option value={option} key={option||'blank'}>{option||'Not recorded'}</option>)}</select></label>;
   if(field.kind==='datetime')return <label><span>{field.label} (12-hour)</span><TwelveHourDateTimeInput includeSeconds value={localInputValue(value)} onChange={onChange} /></label>;
-  return <label><span>{field.label}</span><input type={field.kind==='meter'?'number':'text'} step={field.kind==='meter'?'0.01':undefined} value={value??''} onChange={(event)=>onChange(event.target.value)} /></label>;
+  return <label><span>{field.label}</span><input type={field.kind==='meter'?'number':'text'} min={field.kind==='meter'?'0':undefined} step={field.kind==='meter'?'0.01':undefined} value={value??''} onChange={(event)=>onChange(event.target.value)} /></label>;
 }
 
 function EvidenceViewer({record,token,Modal,onClose}){
