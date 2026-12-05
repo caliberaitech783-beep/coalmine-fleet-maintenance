@@ -6647,12 +6647,10 @@ const requestProjection=`archived_at AS "archivedAt", linked_request_references 
   closing_meter_reading AS "closingMeterReading", (closing_meter_file <> '') AS "closingMeterFileUploaded",
   closing_meter_file_name AS "closingMeterFileName"`;
 
-// Dashboard charts do not use work descriptions or meter-reading maps. Keep
-// those complete fields on workflow reads, but do not transfer them on every
-// dashboard refresh.
+// Lifecycle drilldowns display completion work, so retain the saved description.
+// Keep meter-reading maps on workflow reads to limit dashboard refresh payloads.
 const dashboardRequestProjection=requestProjection
   .replace(/\(SELECT (.+?) FROM production_first_trip_acceptances pfta WHERE pfta\.request_reference=maintenance_requests\.reference\)/g,'$1')
-  .replace('maintenance_work AS "maintenanceWork"','\'\'::text AS "maintenanceWork"')
   .replace('opening_meter_readings AS "openingMeterReadings"','\'{}\'::jsonb AS "openingMeterReadings"')
   .replace('closing_meter_readings AS "closingMeterReadings"','\'{}\'::jsonb AS "closingMeterReadings"');
 
