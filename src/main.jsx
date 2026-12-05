@@ -2722,6 +2722,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
       breakdownCategory: request.classification?.breakdownCategory || "",
       delayedReason: request.delayedReason || "—",
       breakdownReason: request.complaint || "—",
+      maintenanceWork: request.maintenanceWork || "",
       idleReason: request.idleReason || "—",
       ...breakdownMeterFields(request, equipment ? [equipment] : []),
       dailyRemarks: Array.isArray(request.dailyRemarks) ? request.dailyRemarks : [],

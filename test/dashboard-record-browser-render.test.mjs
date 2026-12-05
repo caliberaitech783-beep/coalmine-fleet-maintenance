@@ -100,7 +100,7 @@ test("each lifecycle metric supplies only its relevant timestamp columns to the 
     ["All lifecycle requests", "all", timingColumns],
   ]) {
     let table;
-    const props = {rows: [{...row, idleReason: "No driver"}], regions: REGION_DATA, rowsAreScoped: true, requestRecords: true, lifecycleRecords: true, lifecycleEvent: event, title,
+    const props = {rows: [{...row, idleReason: "No driver", maintenanceWork: "Engine repaired and tested"}], regions: REGION_DATA, rowsAreScoped: true, requestRecords: true, lifecycleRecords: true, lifecycleEvent: event, title,
       Status: ({children}) => children, formatDate: formatDisplayDateTime,
       ActionsTable: received => {table = received; return React.createElement("table", null, received.children);}};
     const html = renderToStaticMarkup(React.createElement(Browser, props));
@@ -120,7 +120,9 @@ test("each lifecycle metric supplies only its relevant timestamp columns to the 
     assert.equal(exported.columns.find(column => column.label === "Breakdown sub-category").value(exported.rows[0]), "Structural Damage", title);
     assert.doesNotMatch(html, /1 of 1 records/); // The shared toolbar owns the only count.
     assert.equal(table.toolbarPortal, true);
-    assert.equal(descendants(dataRows[0], node => node.type === "td").length, 18 + expected.length + (expected.includes("Closed") ? 2 : 0) + (event === "idle" ? 3 : 0), title);
+    assert.equal(descendants(dataRows[0], node => node.type === "td").length, 18 + expected.length + (expected.includes("Closed") ? 2 : 0) + (event === "idle" ? 3 : 0) + (event === "production" ? 1 : 0), title);
+    assert.equal(columns.some(column => column.label === "Work completion action taken"), event === "production", title);
+    if (event === "production") assert.equal(exported.columns.find(column => column.label === "Work completion action taken").value(exported.rows[0]), "Engine repaired and tested");
     // Every lifecycle list shows opening meter readings; lists with a Closed column add the closing readings.
     assert.equal(columns.some(column => column.label === "Closing HMR"), expected.includes("Closed"), title);
     assert.ok(columns.some(column => column.label === "Opening KMR"), title);
@@ -133,7 +135,7 @@ test("each lifecycle metric supplies only its relevant timestamp columns to the 
     for (const column of timingColumns.filter(label => !expected.includes(label))) assert.ok(!html.includes(`<th>${column}</th>`), `${title}: ${column}`);
     if (expected.includes("Closed")) assert.equal(exported.columns.find(column => column.label === "Closed").value(exported.rows[0]), "10-09-26 11:00:00 AM", title);
     const empty = renderToStaticMarkup(React.createElement(Browser, {...props, rows: []}));
-    assert.ok(empty.includes(`colSpan="${18 + expected.length + (expected.includes("Closed") ? 2 : 0) + (event === "idle" ? 3 : 0)}"`), `${title}: empty table alignment`);
+    assert.ok(empty.includes(`colSpan="${18 + expected.length + (expected.includes("Closed") ? 2 : 0) + (event === "idle" ? 3 : 0) + (event === "production" ? 1 : 0)}"`), `${title}: empty table alignment`);
   }
 });
 
