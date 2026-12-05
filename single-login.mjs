@@ -2,8 +2,9 @@
 // authorized workspace must not kick a user out of the first workspace.
 // Owner, 28 Nov 2026: the logins in SESSION_LIMIT_EXCEPTIONS (default mohitchadda=3) keep their newest
 // N sign-ins per application (Fleet, Accounts, Tender, MIS, HR …) at once; everyone else keeps one.
-// Owner, 5 Dec 2026: "allow 3 id login together for Manishchadda ID" — manishchadda=3 as well.
-export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3';
+// Owner, 5 Dec 2026: "allow 3 id login together for Manishchadda ID" — manishchadda=3 as well,
+// then "also allow 3 logins for rahulchadda" — rahulchadda=3.
+export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3,rahulchadda=3';
 export function parseSessionLimitExceptions(value=DEFAULT_SESSION_LIMIT_EXCEPTIONS){
  const limits=new Map();
  for(const part of String(value??'').split(/[,;\s]+/)){

@@ -16,12 +16,12 @@ let current;
 const live=async(_store,tokens)=>Promise.all(tokens.map(async token=>(await current(`SELECT 1 FROM auth_sessions s JOIN user_current_sessions c ON c.session_id=s.session_public_id WHERE s.token=$1`,[token])).rows.length===1));
 
 test('the setting reads login=count, at most 10, one entry per login',()=>{
- assert.deepEqual(parseSessionLimitExceptions(),[{login:'mohitchadda',allowed:3},{login:'manishchadda',allowed:3}]);
+ assert.deepEqual(parseSessionLimitExceptions(),[{login:'mohitchadda',allowed:3},{login:'manishchadda',allowed:3},{login:'rahulchadda',allowed:3}]);
  assert.deepEqual(parseSessionLimitExceptions(' MohitChadda=3, anoop=2;bad nobody=0 many=50'),[{login:'mohitchadda',allowed:3},{login:'anoop',allowed:2},{login:'nobody',allowed:1},{login:'many',allowed:10}]);
  assert.deepEqual(parseSessionLimitExceptions(''),[]);
 });
 
-test('mohitchadda and manishchadda keep their newest 3 sign-ins in every application; others keep one',async()=>{
+test('mohitchadda, manishchadda and rahulchadda keep their newest 3 sign-ins in every application; others keep one',async()=>{
  const {db,pool}=await open();
  try{
   await initializeSingleLogin(pool);
@@ -33,6 +33,10 @@ test('mohitchadda and manishchadda keep their newest 3 sign-ins in every applica
    const manish=await signIns(store,'ManishChadda',4,permissions);
    assert.deepEqual(await live(store,manish),[false,true,true,true],`${permissions.application||'Fleet'}: manishchadda keeps 3, the 4th ends only his oldest`);
    assert.deepEqual(await live(store,owner),[false,true,true,true],`${permissions.application||'Fleet'}: manishchadda's sign-ins never end mohitchadda's`);
+   // Owner, 5 Dec 2026: "also allow 3 logins for rahulchadda".
+   const rahul=await signIns(store,'RahulChadda',4,permissions);
+   assert.deepEqual(await live(store,rahul),[false,true,true,true],`${permissions.application||'Fleet'}: rahulchadda keeps 3, the 4th ends only his oldest`);
+   assert.deepEqual([...await live(store,owner),...await live(store,manish)],[false,true,true,true,false,true,true,true],`${permissions.application||'Fleet'}: rahulchadda's sign-ins never end the other two`);
    const other=await signIns(store,'anoop',2,permissions);
    assert.deepEqual(await live(store,other),[false,true],`${permissions.application||'Fleet'}: everyone else keeps one`);
   }
