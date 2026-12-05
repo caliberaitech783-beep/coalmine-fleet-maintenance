@@ -73,7 +73,7 @@ test("dashboard drilldowns show the request's daily updates inline", () => {
   assert.match(browser, /Remarks = null \}\) \{/);
   assert.match(browser, /const showUpdatesColumn = Boolean\(Remarks\) && \(requestRecords \|\| bdBalanceColumns\);/);
   assert.match(browser, /\{showUpdatesColumn && bdBalanceColumns && <th>Daily updates<\/th>\}<th>Equipment group<\/th>/);
-  assert.match(browser, /\{showUpdatesColumn && !bdBalanceColumns && <th>Daily updates<\/th>\}\{showClosedColumn && <th>Closed<\/th>\}/);
+  assert.match(browser, /\{showUpdatesColumn && !bdBalanceColumns && <th>Daily updates<\/th>\}\{showWorkCompletion && <th>Work completion action taken<\/th>\}\{showClosedColumn && <th>Closed<\/th>\}/);
   assert.equal((browser.match(/<td data-sort-value=\{latestUpdateStamp\(record\.dailyRemarks\)\} data-export-value=\{dailyUpdatesExportText\(record\.dailyRemarks, \{ category: record\.repairCategory \}\)\}><Remarks remarks=\{record\.dailyRemarks\} category=\{record\.repairCategory\} \/><\/td>/g) || []).length, 2);
   assert.match(source, /dailyRemarks: Array\.isArray\(request\.dailyRemarks\) \? request\.dailyRemarks : \[\],/);
   assert.ok((source.match(/<DashboardRecordBrowser [^\n]*?Remarks=\{MaintenanceRemarks\}/g) || []).length >= 2, "both drilldown hosts pass the updates cell");
