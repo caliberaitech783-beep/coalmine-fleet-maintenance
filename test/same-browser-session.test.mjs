@@ -23,7 +23,8 @@ test('password-verified same-browser logins retain tabs without reviving replace
     const pool = {query, connect: async () => ({query, release() {}})};
     await initializeSingleLogin(pool);
     const store = createSessionStore(pool);
-    const profile = {login: 'Anoop', role: 'super', name: 'Anoop', userType: 'Super User', assignedRole: '', permissions: {adminLevel: 'Admin'}};
+    // A one-sign-in login (anoop keeps 3 since 5 Dec 2026, so he no longer fits this check).
+    const profile = {login: 'SiteUser', role: 'super', name: 'Site User', userType: 'Super User', assignedRole: '', permissions: {adminLevel: 'Admin'}};
     const login = (deviceId, extra = {}) => store.createForVerifiedDevice({...profile, token: randomUUID(), ...extra}, {deviceId, userAgent: 'Browser', ipAddress: '127.0.0.1'});
     const first = await login('browser-a');
     const created = (await db.query('SELECT created_at FROM auth_sessions WHERE token=$1', [first])).rows[0].created_at;

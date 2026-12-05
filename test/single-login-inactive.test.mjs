@@ -49,10 +49,11 @@ test('switching portals preserves Pulse; repeat Pulse login alone replaces its p
  // Exercise upgrade from the already-deployed account-wide registry.
  await db.exec(`CREATE TABLE user_current_sessions(login TEXT PRIMARY KEY,session_id TEXT UNIQUE REFERENCES auth_sessions(session_public_id) ON DELETE CASCADE);`);
  await initializeSingleLogin(pool);const store=createSessionStore(pool),pulse=randomUUID(),mis=randomUUID(),hr=randomUUID(),replacement=randomUUID();
- await store.create({token:pulse,login:'anoop',name:'Person',role:'normal'});
- for(const [token,application] of [[mis,'MIS'],[hr,'HR']])await store.create({token,login:'anoop',name:'Person',role:'normal',permissions:{application}});
+ // A one-sign-in login (anoop keeps 3 since 5 Dec 2026, so he no longer fits this check).
+ await store.create({token:pulse,login:'siteuser',name:'Person',role:'normal'});
+ for(const [token,application] of [[mis,'MIS'],[hr,'HR']])await store.create({token,login:'siteuser',name:'Person',role:'normal',permissions:{application}});
  assert.ok(await store.get(pulse),'other portals must not end Pulse');assert.equal((await db.query('SELECT * FROM user_current_sessions')).rows.length,3);
- await store.create({token:replacement,login:'ANOOP',name:'Person',role:'normal'});assert.equal(await store.get(pulse),null);assert.ok(await store.get(replacement));
+ await store.create({token:replacement,login:'SITEUSER',name:'Person',role:'normal'});assert.equal(await store.get(pulse),null);assert.ok(await store.get(replacement));
  const rows=(await db.query(`SELECT s.token,s.session_public_id AS "sessionId",s.login_name AS login,s.created_at AS "createdAt",s.last_seen_at AS "lastSeenAt" FROM auth_sessions s JOIN user_current_sessions c ON c.session_id=s.session_public_id`)).rows;
  const grouped=groupCurrentUserSessions(rows,replacement);assert.equal(grouped.length,1);assert.equal(grouped[0].token,replacement);
  await initializeSingleLogin(pool);assert.ok(await store.get(replacement),'schema reinitialization must retain the valid Pulse login');
