@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {createDashboardRequestLoader, requestDateKey, requestEventDate, splitDashboardRequests} from "../src/dashboard-request-data.mjs";
+import {DASHBOARD_REQUEST_TIMEOUT_MS, createDashboardRequestLoader, requestDateKey, requestEventDate, splitDashboardRequests} from "../src/dashboard-request-data.mjs";
 
 const response = (body, {ok = true, status = 200, etag = ""} = {}) => ({ok, status, headers: {get: (name) => String(name).toLowerCase() === "etag" ? etag : null}, json: async () => body});
 const deferred = () => {
@@ -9,6 +9,10 @@ const deferred = () => {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return {promise, resolve, reject};
 };
+
+test("dashboard requests allow the large production feed one minute to finish", () => {
+  assert.equal(DASHBOARD_REQUEST_TIMEOUT_MS, 60_000);
+});
 
 test("selecting a recent opening date never removes an older open or Idle request from live data", () => {
   const older = Object.freeze({ref: "OLDER", status: "Open", start: "2026-09-01 · 09:00:00"});

@@ -1,6 +1,7 @@
 import {parseRequestTimelineTimestamp} from "../request-timeline.mjs";
 
 const INDIA_OFFSET_MS = 330 * 60_000;
+export const DASHBOARD_REQUEST_TIMEOUT_MS = 60_000;
 
 // The dashboard derives the same day from the same timestamp strings on every
 // render. The answer depends only on the string, so string inputs are cached
@@ -70,7 +71,7 @@ const initialState = (token = "") => ({token, records: [], loaded: false, loadin
 export function createDashboardRequestLoader({
   fetchImpl = globalThis.fetch,
   onState = () => {},
-  timeoutMs = 15_000,
+  timeoutMs = DASHBOARD_REQUEST_TIMEOUT_MS,
   now = () => Date.now(),
 } = {}) {
   if (typeof fetchImpl !== "function") throw new TypeError("A fetch implementation is required.");
