@@ -27,37 +27,37 @@ test('unchanged revisions keep one large response across polling windows, but a 
   assert.equal(reads,3);
 });
 
-test('callers of one variant share one serialised body until the feed is read again', () => {
+test('callers of one variant share one serialised body until the feed is read again', async () => {
   const responses = createSharedFeedResponses();
   const rows = [{ref: 'REQ-1', site: 'A'}, {ref: 'REQ-2', site: 'B'}];
   let builds = 0;
   const all = () => { builds += 1; return rows; };
-  const first = responses.body(rows, 'dashboard:super', all);
-  for (let user = 0; user < 50; user += 1) assert.equal(responses.body(rows, 'dashboard:super', all), first);
+  const first = await responses.body(rows, 'dashboard:super', all);
+  for (let user = 0; user < 50; user += 1) assert.equal(await responses.body(rows, 'dashboard:super', all), first);
   assert.equal(builds, 1);
   assert.deepEqual(JSON.parse(first.body.toString()), rows);
 
-  const siteA = responses.body(rows, 'dashboard:site-a', () => { builds += 1; return rows.filter(row => row.site === 'A'); });
+  const siteA = await responses.body(rows, 'dashboard:site-a', () => { builds += 1; return rows.filter(row => row.site === 'A'); });
   assert.deepEqual(JSON.parse(siteA.body.toString()), [{ref: 'REQ-1', site: 'A'}]);
   assert.equal(builds, 2, 'another site scope has its own body');
 
   const reread = [...rows, {ref: 'REQ-3', site: 'A'}];
-  const next = responses.body(reread, 'dashboard:super', () => { builds += 1; return reread; });
+  const next = await responses.body(reread, 'dashboard:super', () => { builds += 1; return reread; });
   assert.notEqual(next, first);
   assert.equal(JSON.parse(next.body.toString()).length, 3, 'a new feed read is never answered from the previous body');
   assert.equal(builds, 3);
   assert.deepEqual({builds: responses.stats.builds, reuses: responses.stats.reuses}, {builds: 3, reuses: 50});
 });
 
-test('an equal but separately read rows object does not reuse the earlier body', () => {
+test('an equal but separately read rows object does not reuse the earlier body', async () => {
   const responses = createSharedFeedResponses();
   let builds = 0;
   const build = (rows) => () => { builds += 1; return rows; };
   const a = [{ref: 'REQ-1'}], b = [{ref: 'REQ-1'}];
-  responses.body(a, 'v', build(a));
-  responses.body(b, 'v', build(b));
+  await responses.body(a, 'v', build(a));
+  await responses.body(b, 'v', build(b));
   assert.equal(builds, 2);
-  assert.throws(() => responses.body(null, 'v', () => []), TypeError);
+  await assert.rejects(responses.body(null, 'v', () => []), TypeError);
 });
 
 test('each encoding is compressed once, a failure is not kept, and unknown encodings are skipped', async () => {
@@ -65,7 +65,7 @@ test('each encoding is compressed once, a failure is not kept, and unknown encod
   const responses = createSharedFeedResponses({encoders: {
     br: async (body) => { calls += 1; if (fail) { fail = false; throw new Error('compression failed'); } return zlib.brotliCompressSync(body); },
   }});
-  const entry = responses.body([{ref: 'REQ-1'}], 'v', () => [{ref: 'REQ-1'}]);
+  const entry = await responses.body([{ref: 'REQ-1'}], 'v', () => [{ref: 'REQ-1'}]);
   await assert.rejects(responses.encoded(entry, 'br'));
   const [one, two] = await Promise.all([responses.encoded(entry, 'br'), responses.encoded(entry, 'br')]);
   assert.equal(one, two);
@@ -74,24 +74,87 @@ test('each encoding is compressed once, a failure is not kept, and unknown encod
   assert.equal(await responses.encoded(entry, 'deflate'), null);
 });
 
-test('idle bodies are dropped and the byte budget evicts the least recently used variant', () => {
+test('idle bodies are dropped and the byte budget evicts the least recently used read', async () => {
   let time = 0;
   const responses = createSharedFeedResponses({maxBytes: 250, idleMs: 1000, now: () => time});
-  const rows = [{text: 'x'.repeat(100)}];
-  responses.body(rows, 'a', () => rows);
-  time = 10; responses.body(rows, 'b', () => rows);
+  const read = () => [{text: 'x'.repeat(100)}];
+  const a = read(), b = read(), c = read();
+  await responses.body(a, 'a', () => a);
+  time = 10; await responses.body(b, 'b', () => b);
   assert.equal(responses.stats.entries, 2);
-  time = 20; responses.body(rows, 'c', () => rows);
-  assert.equal(responses.stats.entries, 2, 'the oldest variant is evicted to stay within the budget');
+  time = 20; await responses.body(c, 'c', () => c);
+  assert.equal(responses.stats.entries, 2, 'the oldest body is evicted to stay within the budget');
   let rebuilt = 0;
-  responses.body(rows, 'a', () => { rebuilt += 1; return rows; });
+  await responses.body(a, 'a', () => { rebuilt += 1; return a; });
   assert.equal(rebuilt, 1);
   time = 5000;
-  responses.body(rows, 'd', () => rows);
+  const d = read();
+  await responses.body(d, 'd', () => d);
   assert.equal(responses.stats.entries, 1, 'variants nobody asked for within the idle limit are released');
   assert.ok(responses.stats.bytes <= 250);
   responses.clear();
   assert.equal(responses.stats.entries, 0);
+});
+
+// 7 Dec 2026: one synchronous JSON.stringify of the whole feed (about 37 MB) per variant froze the
+// only Node worker for seconds, so sign-in, health checks and static files waited behind it.
+test('serialising a feed hands the event loop back between short slices', async () => {
+  let clock = 0, yields = 0, sinceYield = 0, longestSlice = 0;
+  const rows = Array.from({length: 1000}, (_, index) => ({ref: `REQ-${index}`, toJSON() { clock += 1; sinceYield += 1; longestSlice = Math.max(longestSlice, sinceYield); return {ref: this.ref}; }}));
+  const responses = createSharedFeedResponses({sliceMs: 5, clock: () => clock, yieldToLoop: async () => { yields += 1; sinceYield = 0; }});
+  const entry = await responses.body(rows, 'v', () => rows);
+  assert.equal(JSON.parse(entry.body.toString()).length, 1000);
+  assert.ok(yields >= 150, `1,000 ms of serialising in 5 ms slices yields often (${yields})`);
+  assert.ok(longestSlice <= 6, `no slice runs past its budget by more than one row (${longestSlice})`);
+});
+
+test('timers keep running while a large feed is serialised', async () => {
+  const rows = Array.from({length: 6000}, (_, index) => ({ref: `REQ-${index}`, complaint: 'Hydraulic hose leakage near the boom cylinder. '.repeat(40)}));
+  const responses = createSharedFeedResponses({sliceMs: 1});
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 1);
+  try { await responses.body(rows, 'v', () => rows); } finally { clearInterval(timer); }
+  assert.ok(ticks >= 2, `other work ran during the build (${ticks} timer ticks)`);
+});
+
+test('every variant of one read reuses the rows already serialised for it', async () => {
+  let serialised = 0;
+  const rows = Array.from({length: 40}, (_, index) => ({site: index % 2 ? 'A' : 'B', toJSON() { serialised += 1; return {site: this.site}; }}));
+  const responses = createSharedFeedResponses();
+  const [all, siteA, siteB] = await Promise.all([
+    responses.body(rows, 'all', () => rows),
+    responses.body(rows, 'a', () => rows.filter(row => row.site === 'A')),
+    responses.body(rows, 'b', () => rows.filter(row => row.site === 'B')),
+  ]);
+  assert.equal(serialised, 40, 'each row is serialised once, however many variants include it');
+  assert.equal(JSON.parse(all.body.toString()).length, 40);
+  assert.deepEqual(JSON.parse(siteA.body.toString()), Array(20).fill({site: 'A'}));
+  assert.equal(JSON.parse(siteB.body.toString()).length, 20);
+  assert.equal(responses.stats.bytes, all.byteLength - 2 - 39, 'rows shared by several variants are held, and counted, once');
+  assert.deepEqual({serialised: responses.stats.rowsSerialised, reused: responses.stats.rowsReused}, {serialised: 40, reused: 40});
+});
+
+test('callers that arrive while a variant is being built wait for that one build', async () => {
+  const rows = [{ref: 'REQ-1'}, {ref: 'REQ-2'}];
+  const responses = createSharedFeedResponses();
+  let builds = 0;
+  const entries = await Promise.all(Array.from({length: 30}, () => responses.body(rows, 'v', () => { builds += 1; return rows; })));
+  assert.equal(builds, 1);
+  assert.ok(entries.every(entry => entry === entries[0]));
+  assert.deepEqual({builds: responses.stats.builds, reuses: responses.stats.reuses}, {builds: 1, reuses: 29});
+});
+
+test('the body matches JSON.stringify for every kind of payload, and a failed build is not kept', async () => {
+  const responses = createSharedFeedResponses();
+  const cases = [[], [1, 'two', null, undefined, () => {}, {a: [1, {b: 'é'}]}, new Date(0)], {not: 'an array'}, 'text', null];
+  for (const [index, payload] of cases.entries()) {
+    const entry = await responses.body({}, `case-${index}`, () => payload);
+    assert.equal(entry.body.toString(), JSON.stringify(payload));
+    assert.equal(entry.byteLength, Buffer.byteLength(JSON.stringify(payload)));
+  }
+  const rows = [{ref: 'REQ-1'}];
+  await assert.rejects(responses.body(rows, 'broken', () => { throw new Error('scope lookup failed'); }), /scope lookup failed/);
+  assert.equal((await responses.body(rows, 'broken', () => rows)).body.toString(), '[{"ref":"REQ-1"}]', 'the next caller builds it again');
 });
 
 async function withApp(configure, run) {
@@ -176,7 +239,7 @@ test('the request feed route shares bodies by role and site scope but never acro
     setPrivateResponseHeaders: (res, etag) => { res.headers.ETag = etag; },
     sharedFeedResponses: responses,
     sendSharedFeedJson: async (_req, res, shared, options) => {
-      const entry = shared.body(options.source, options.variant, () => { serialised += 1; return options.build(); });
+      const entry = await shared.body(options.source, options.variant, () => { serialised += 1; return options.build(); });
       options.setHeaders(res, options.etag);
       res.payload = JSON.parse(entry.body.toString());
       return res;
