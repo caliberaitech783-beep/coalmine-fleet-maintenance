@@ -12884,19 +12884,22 @@ function SiteUpdateCountdown() {
   const [seconds, setSeconds] = useState(60);
   const [refreshState, setRefreshState] = useState({reason: "countdown", canRefreshNow: false});
   const reloaded = useRef(false);
+  // Owner, 7 Dec 2026: Reload now and Later beside the countdown. Later stops the automatic refresh for
+  // that release; the notice comes back only for a newer one.
+  const scheduled = useRef(false);
+  const dismissed = useRef("");
   useEffect(() => {
     let stopped = false;
     let checking = false;
-    let scheduled = false;
     const checkVersion = async () => {
-      if (stopped || checking || scheduled) return;
+      if (stopped || checking || scheduled.current) return;
       checking = true;
       try {
         const response = await fetch(`/api/app-version?t=${Date.now()}`, { cache: "no-store" });
         if (!response.ok) return;
         const data = await response.json();
-        if (!stopped && data.version && data.version !== APP_VERSION) {
-          scheduled = true;
+        if (!stopped && data.version && data.version !== APP_VERSION && data.version !== dismissed.current) {
+          scheduled.current = true;
           setUpdate({ version: data.version, deadline: Date.now() + 60_000 });
         }
       } catch (error) {
@@ -12946,9 +12949,27 @@ function SiteUpdateCountdown() {
     reloaded.current = true;
     window.location.replace(`/?updated=${encodeURIComponent(update.version)}`);
   };
-  return <div role="status" aria-live="polite" style={{position:"fixed",bottom:20,left:"50%",transform:"translateX(-50%)",zIndex:2147483647,width:"min(640px, calc(100% - 32px))",display:"flex",alignItems:"center",gap:20,padding:"16px 20px",background:"#10213f",color:"#fff",border:"1px solid #49617f",borderRadius:12,boxShadow:"0 8px 30px #0003"}}>
-    <div style={{flex:1}}><strong style={{display:"block",fontSize:14,marginBottom:5}}>{waiting ? "New update — refresh paused" : "New update — refreshing in one minute"}</strong><span style={{fontSize:12,lineHeight:1.5,color:"#c4d2e9"}}>{needsReview ? "A save needs checking. Review your request and any unsaved details before refreshing." : waiting ? "Waiting for your request to finish saving. This update does not sign you out." : "Please finish and save your work. The refresh will wait for an active request save and keep your valid sign-in."}</span>{needsReview && <button type="button" disabled={!refreshState.canRefreshNow} onClick={refreshAfterReview} style={{display:"block",marginTop:8}}>Refresh after checking</button>}</div>
+  // Reload now never skips the save guard: it is offered only when no request save is running, settling or
+  // unchecked, and asks first. A failed save keeps its own "Refresh after checking".
+  const canReloadNow = refreshState.canRefreshNow && refreshState.reason !== "save-failed";
+  const reloadNow = () => {
+    const state = siteUpdateSafety.getState(update.deadline);
+    if (reloaded.current || !state.canRefreshNow || state.failedCount) return;
+    if (!window.confirm("Unsaved entries on this page will be lost. Reload now?")) return;
+    reloaded.current = true;
+    window.location.replace(`/?updated=${encodeURIComponent(update.version)}`);
+  };
+  const later = () => {
+    if (reloaded.current) return;
+    dismissed.current = update.version;
+    scheduled.current = false;
+    setUpdate(null);
+  };
+  return <div role="status" aria-live="polite" style={{position:"fixed",bottom:20,left:"50%",transform:"translateX(-50%)",zIndex:2147483647,width:"min(760px, calc(100% - 32px))",boxSizing:"border-box",display:"flex",alignItems:"center",flexWrap:"wrap",gap:14,padding:"16px 20px",background:"#10213f",color:"#fff",border:"1px solid #49617f",borderRadius:12,boxShadow:"0 8px 30px #0003"}}>
+    <div style={{flex:"1 1 260px"}}><strong style={{display:"block",fontSize:14,marginBottom:5}}>{waiting ? "New update — refresh paused" : "New update — refreshing in one minute"}</strong><span style={{fontSize:12,lineHeight:1.5,color:"#c4d2e9"}}>{needsReview ? "A save needs checking. Review your request and any unsaved details before refreshing." : waiting ? "Waiting for your request to finish saving. This update does not sign you out." : "Please finish and save your work, or choose Later to keep working: the update will then load the next time you sign in. The refresh waits for an active request save and keeps your valid sign-in."}</span>{needsReview && <button type="button" disabled={!refreshState.canRefreshNow} onClick={refreshAfterReview} style={{display:"block",marginTop:8}}>Refresh after checking</button>}</div>
     {!waiting && <b role="timer" aria-live="off" aria-label={`${seconds} seconds until refresh`} style={{fontSize:26,fontVariantNumeric:"tabular-nums"}}>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</b>}
+    {!needsReview && <button type="button" disabled={!canReloadNow} onClick={reloadNow} style={{padding:"9px 14px",borderRadius:7,border:"1px solid #c4d2e9",background:"#fff",color:"#10213f",fontWeight:700,opacity:canReloadNow?1:.55}}>Reload now</button>}
+    <button type="button" onClick={later} style={{padding:"9px 14px",borderRadius:7,border:"1px solid #7b91b4",background:"transparent",color:"#fff"}}>Later</button>
   </div>;
 }
 

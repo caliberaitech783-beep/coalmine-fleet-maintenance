@@ -22,7 +22,7 @@ function nodes(tree, predicate) {
 const text = (tree) => Array.isArray(tree) ? tree.map(text).join("") : React.isValidElement(tree) ? text(tree.props.children) : String(tree ?? "");
 
 function countdownHarness() {
-  let now = 0, cursor = 0, dirty = false, timerId = 0, versionChecks = 0, confirmed = true;
+  let now = 0, cursor = 0, dirty = false, timerId = 0, versionChecks = 0, confirmed = true, liveVersion = "new-version";
   const slots = [], effects = [], intervals = new Map(), listeners = new Map(), navigations = [];
   const safety = createSiteUpdateSafety({ now: () => now, origin: "https://pulse.cmll.in" });
   const savedLogin = JSON.stringify({ token: "test-session", role: "normal" });
@@ -45,7 +45,7 @@ function countdownHarness() {
         effects.push(() => { old?.cleanup?.(); slots[at].cleanup = callback(); });
       }
     },
-    fetch: async () => { versionChecks += 1; return { ok: true, json: async () => ({ version: "new-version" }) }; },
+    fetch: async () => { versionChecks += 1; return { ok: true, json: async () => ({ version: liveVersion }) }; },
     localStorage: storage(localValues), sessionStorage: storage(tabValues),
     window: {
       location: { replace: (url) => navigations.push(url) }, confirm: () => confirmed,
@@ -63,6 +63,7 @@ function countdownHarness() {
     advance(ms) { now += ms; [...intervals.values()].forEach((callback) => callback()); },
     focus() { [...listeners.get("focus") || []].forEach((callback) => callback()); },
     confirm(value) { confirmed = value; },
+    release(version) { liveVersion = version; },
     assertSessionPreserved() { assert.equal(localValues.get("nerveCenterSession"), savedLogin); assert.equal(tabValues.get("nerveCenterSession"), savedLogin); },
     get versionChecks() { return versionChecks; },
     dispose() { slots.forEach((slot) => slot?.cleanup?.()); },
@@ -249,6 +250,81 @@ test("the actual update banner holds failed saves until the user checks and conf
   view.advance(1000);
   view.render();
   assert.equal(view.navigations.length, 1);
+  view.assertSessionPreserved();
+});
+
+// Owner, 7 Dec 2026: Reload now and Later beside the countdown.
+const button = (tree, label) => nodes(tree, (node) => node.type === "button" && node.props.children === label)[0];
+
+test("Reload now asks first, reloads once without waiting for the minute, and keeps the sign-in", async (t) => {
+  const view = countdownHarness();
+  t.after(() => view.dispose());
+  view.render();
+  await flush();
+  let tree = view.render();
+  assert.deepEqual(nodes(tree, (node) => node.type === "button").map((node) => node.props.children), ["Reload now", "Later"]);
+  assert.equal(button(tree, "Reload now").props.disabled, false);
+  view.confirm(false);
+  button(tree, "Reload now").props.onClick();
+  assert.equal(view.navigations.length, 0, "No keeps the page");
+  view.confirm(true);
+  button(tree, "Reload now").props.onClick();
+  assert.deepEqual(view.navigations, ["/?updated=new-version"]);
+  button(tree, "Reload now").props.onClick();
+  view.advance(60000);
+  view.render();
+  assert.equal(view.navigations.length, 1, "one reload only");
+  view.assertSessionPreserved();
+});
+
+test("Reload now cannot pass a running, settling or failed request save", async (t) => {
+  const view = countdownHarness();
+  t.after(() => view.dispose());
+  view.render();
+  await flush();
+  view.render();
+  const save = view.safety.beginApiWrite("/api/requests/R1/close", { method: "PATCH" });
+  view.advance(250);
+  let tree = view.render();
+  assert.ok(button(tree, "Reload now").props.disabled, "a save is running");
+  button(tree, "Reload now").props.onClick();
+  assert.equal(view.navigations.length, 0);
+  save({ ok: true });
+  view.advance(250);
+  tree = view.render();
+  assert.ok(button(tree, "Reload now").props.disabled, "the save is settling");
+  view.advance(SITE_UPDATE_SETTLE_MS);
+  tree = view.render();
+  assert.equal(button(tree, "Reload now").props.disabled, false);
+  const failed = view.safety.beginApiWrite("/api/requests/R1/close", { method: "PATCH" });
+  failed({ ok: false });
+  view.advance(SITE_UPDATE_SETTLE_MS + 250);
+  tree = view.render();
+  assert.ok(button(tree, "Reload now").props.disabled, "a failed save is checked first");
+  button(tree, "Reload now").props.onClick();
+  assert.equal(view.navigations.length, 0);
+});
+
+test("Later stops the automatic refresh for that release and the notice returns only for a newer one", async (t) => {
+  const view = countdownHarness();
+  t.after(() => view.dispose());
+  view.render();
+  await flush();
+  button(view.render(), "Later").props.onClick();
+  assert.equal(view.render(), null);
+  view.advance(120000);
+  view.focus();
+  await flush();
+  assert.equal(view.render(), null, "the same release stays quiet");
+  assert.equal(view.navigations.length, 0, "no automatic refresh after Later");
+  view.release("newer-version");
+  view.advance(60000);
+  await flush();
+  const tree = view.render();
+  assert.match(text(tree), /1:00/);
+  view.advance(60000);
+  view.render();
+  assert.deepEqual(view.navigations, ["/?updated=newer-version"]);
   view.assertSessionPreserved();
 });
 
