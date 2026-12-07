@@ -83,7 +83,7 @@ test('actual read-only dashboard route derives status before enforcing every rol
   let handlers,authorization;
   const queries=[];
   const {isLmvAsset}=await import('../fleet-registry.mjs');
-  const dependencies={...access,reportScopeIncludesSite,isLmvAsset,dashboardFleetSnapshot,fleetChartCounts,dailyCountChange,indiaCountDayWindow,requestFeedCache:createFeedCache(),
+  const dependencies={...access,reportScopeIncludesSite,isLmvAsset,dashboardFleetSnapshot,fleetChartCounts,dailyCountChange,indiaCountDayWindow,requestFeedCache:createFeedCache(),openingFleetCache:createFeedCache(),
     app:{get(path,...registered){assert.equal(path,'/api/dashboard/equipment');handlers=registered;}},
     requireSession(req,res,next){next();},
     currentDashboardAuthorization:async()=>authorization,
@@ -104,7 +104,7 @@ test('actual read-only dashboard route derives status before enforcing every rol
     assert.equal(liveEquipmentMetrics(result.records).offRoad,1,role);
     assert.equal(JSON.stringify(result).includes('TEST-ONLY'),false,role);
   }
-  assert.equal(queries.length,3,'every role shares the three snapshot reads without sharing its access scope');
+  assert.equal(queries.length,4,'every role shares the four snapshot reads without sharing its access scope');
   assert.ok(queries.every(sql=>/^SELECT\b/.test(sql)), 'no database mutation');
   assert.ok(queries.filter(sql=>sql.includes('maintenance_requests')).every(sql=>!sql.includes('remark')&&!sql.includes('opened_by')));
   authorization=null;

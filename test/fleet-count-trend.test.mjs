@@ -47,11 +47,17 @@ test("the dashboard endpoint gives the same result on both devices for the same 
   const queries = [];
   let user = {site:"Sasti OB | Majri OB"};
   const session = {role:"normal",assignedRole:"Production User"};
-  const dependencies = {...access,reportScopeIncludesSite,dashboardFleetSnapshot,fleetChartCounts,dailyCountChange,indiaCountDayWindow,requestFeedCache:createFeedCache(),
+  const dependencies = {...access,reportScopeIncludesSite,dashboardFleetSnapshot,fleetChartCounts,dailyCountChange,indiaCountDayWindow,requestFeedCache:createFeedCache(),openingFleetCache:createFeedCache(),
     app:{get(_path,...handlers){handler=handlers.at(-1);}},
     requireSession() {},
     currentDashboardAuthorization:async()=>({session,user}),
-    pool:{async query(sql){queries.push(sql);return {rows:sql.includes("master_records") ? fleet.map(({id,...record_data})=>({id,record_data})) : rows};}},
+    // The live fleet and the midnight opening balance are separate reads now, so the fake
+    // answers each with the rows that read's own predicate selects.
+    pool:{async query(sql){queries.push(sql);
+      if(sql.includes("master_records"))return {rows:fleet.map(({id,...record_data})=>({id,record_data}))};
+      if(sql.includes("midnightStatus"))return {rows:rows.filter(row=>row.openAtMidnight)};
+      return {rows:rows.filter(row=>row.currentlyActive)};
+    }},
   };
   new Function(...Object.keys(dependencies),route)(...Object.values(dependencies));
   const read = async () => {
@@ -72,9 +78,12 @@ test("the dashboard endpoint gives the same result on both devices for the same 
   user={site:"Majri OB"};
   const other = await read();
   assert.deepEqual({open:other.breakdownCountChange.open,current:other.breakdownCountChange.current,delta:other.breakdownCountChange.delta},{open:0,current:1,delta:1});
-  assert.match(queries[1], /started_at < \$1 AND \(\(closed_at IS NULL OR closed_at >= \$1\)/);
+  // The live read must keep the midnight branch out, or the planner cannot use
+  // maintenance_requests_live_fleet_idx and scans the whole table on every rebuild.
   assert.match(queries[1], /OR vehicle_idle=TRUE/);
-  assert.match(queries[1], /ideal_requested_at < \$1/);
+  assert.ok(!queries[1].includes('started_at'), 'the live fleet read carries no midnight branch');
+  assert.match(queries[2], /started_at < \$1 AND \(\(closed_at IS NULL OR closed_at >= \$1\)/);
+  assert.match(queries[2], /ideal_requested_at < \$1/);
 });
 
 test("the fleet total reads the server count while the badge shows today's active requests", () => {

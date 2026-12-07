@@ -226,6 +226,11 @@ const requestFeedCache=createFeedCache({ttlMs:300_000});
 // 13 Nov 2026); it is tied to the rows object of that read, so it never outlives it.
 const sharedFeedResponses=createSharedFeedResponses({maxBytes:Math.max(16,Number(process.env.SHARED_FEED_RESPONSE_MB||192))*1024*1024});
 const masterReadCache=createFeedCache({ttlMs:300_000});
+// The Dashboard's opening balance counts the cases that were already open at midnight. That is
+// a settled figure for the day, so it is held on its own short timer instead of the request-feed
+// generation that every write replaces: one read a minute for the whole site rather than a fresh
+// scan behind each poll. A case closed or archived after the fact appears within that minute.
+const openingFleetCache=createFeedCache({ttlMs:60_000});
 // Pulse-II reads the breakdown feed and the fleet from here on every card save at every site
 // (a scanning burst is hundreds of saves an hour per site). One read answers all of them for
 // a short window; like the request feed, the window closes on a write that can change them.
@@ -8402,26 +8407,38 @@ app.get('/api/dashboard/equipment',(req,res,next)=>{
         ...(record_data&&typeof record_data==='object'&&!Array.isArray(record_data)?record_data:{}),
         fleetSource:'Equipment master',
       })).filter(record=>![record.group||record.equipmentGroup,record.category].some(value=>String(value||'').trim().toUpperCase()==='LMV'));
-      const {rows:fleetRequests}=await client.query(`SELECT reference AS ref, equipment_name AS equipment, equipment_group AS "equipmentGroup",
+      // Until 7 Dec 2026 a single query answered both the live fleet and the midnight opening
+      // balance. Its midnight branch also selects cases that are closed and not idle, which sit
+      // outside maintenance_requests_live_fleet_idx, so the planner fell back to a sequential
+      // scan of the whole table on every dashboard rebuild. The three-connection dashboard pool
+      // filled behind those scans (0 idle with 20 reads queued on 7 Dec 2026) until the
+      // 15-second client timeout fired and the panel showed "Live fleet loading timed out".
+      // The live read below matches that index exactly. The opening balance is a settled
+      // figure for the day, so it is held on openingFleetCache and read about once a minute
+      // for the whole site rather than behind every poll.
+      const fleetColumns=`reference AS ref, equipment_name AS equipment, equipment_group AS "equipmentGroup",
       door_number AS door, registration_number AS reg, chassis_number AS chassis, site, status, vehicle_idle AS "vehicleIdle",owner_name AS owner,
-      to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "createdAt",
-      (lower(trim(status)) <> 'closed' OR vehicle_idle=TRUE) AS "currentlyActive",
-      started_at < $1 AND ((closed_at IS NULL OR closed_at >= $1) OR (ideal_requested_at < $1 AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1))) AS "openAtMidnight",
-      CASE WHEN ideal_requested_at IS NOT NULL AND ideal_requested_at < $1
-        AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1) THEN 'Idle'
-        WHEN ideal_requested_at IS NULL AND lower(trim(status)) IN ('idle','ideal') THEN 'Idle'
-        ELSE 'In progress' END AS "midnightStatus"
+      to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "createdAt"`;
+      const {rows:activeFleetRequests}=await client.query(`SELECT ${fleetColumns}
       FROM maintenance_requests
-      WHERE archived_at IS NULL AND (lower(trim(status)) <> 'closed' OR vehicle_idle=TRUE
-        OR (started_at < $1 AND ((closed_at IS NULL OR closed_at >= $1) OR (ideal_requested_at < $1 AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1)))))`,[countDay.openingAt]);
+      WHERE archived_at IS NULL AND (lower(trim(status)) <> 'closed' OR vehicle_idle=TRUE)`);
+      const loadOpeningFleetRequests=async()=>{
+        const {rows}=await client.query(`SELECT ${fleetColumns},
+        CASE WHEN ideal_requested_at IS NOT NULL AND ideal_requested_at < $1
+          AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1) THEN 'Idle'
+          WHEN ideal_requested_at IS NULL AND lower(trim(status)) IN ('idle','ideal') THEN 'Idle'
+          ELSE 'In progress' END AS "midnightStatus"
+        FROM maintenance_requests
+        WHERE archived_at IS NULL AND started_at < $1 AND ((closed_at IS NULL OR closed_at >= $1) OR (ideal_requested_at < $1 AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1)))`,[countDay.openingAt]);
+        return rows.map(row=>({...row,status:row.midnightStatus}));
+      };
+      const openingFleetRequests=await openingFleetCache.read(loadOpeningFleetRequests,countDay.day,'dashboard-opening-fleet');
       const {rows:shiftRows}=await client.query(`SELECT id,record_data FROM master_records
         WHERE master_name='Shift Master' ORDER BY created_at ASC`);
       const shifts=shiftRows.map(({id,record_data})=>({
         id,
         ...(record_data&&typeof record_data==='object'&&!Array.isArray(record_data)?record_data:{}),
       }));
-      const activeFleetRequests=fleetRequests.filter(row=>row.currentlyActive??String(row.status||'').trim().toLowerCase()!=='closed');
-      const openingFleetRequests=fleetRequests.filter(row=>row.openAtMidnight).map(row=>({...row,status:row.midnightStatus}));
       return {
         shifts,
         fleetSnapshot:dashboardFleetSnapshot(records,activeFleetRequests),
