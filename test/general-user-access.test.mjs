@@ -158,7 +158,7 @@ test("General User request feeds keep dashboard, optional Requests, and Reports 
       app:{get(_path,_guard,callback){handler=callback;}},requireSession(){},GENERAL_USER_ROLE,
       ...siteAccess,currentUserRecord:async()=>user,assignedUserSiteName:value=>value.site,requestProjection:"*",dashboardRequestProjection:"*",
       pool:{query:async()=>({rows})},canonicalSiteName:value=>value,
-      requestsVisibleToSession:value=>value,attachDailyRemarks:async value=>value,requestFeedCache:createFeedCache({ttlMs:0}),
+      requestsVisibleToSession:value=>value,attachDailyRemarks:async value=>value,prepareDashboardRequests:async value=>value,requestFeedCache:createFeedCache({ttlMs:0}),
     });
     vm.runInContext(source,context);
     const res={set(){},json(value){body=value;},status(code){assert.fail(`Unexpected status ${code}`);}};

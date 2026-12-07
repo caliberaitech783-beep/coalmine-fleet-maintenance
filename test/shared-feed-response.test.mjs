@@ -167,7 +167,7 @@ test('the request feed route shares bodies by role and site scope but never acro
     app: {get(_path, _guard, run) { handler = run; }}, requireSession() {},
     pool: {query: async () => { reads += 1; return {rows: feed}; }},
     requestProjection: '*', dashboardRequestProjection: '*',
-    requestFeedCache: cache, attachDailyRemarks: async rows => rows, requestsVisibleToSession: rows => rows,
+    requestFeedCache: cache, attachDailyRemarks: async rows => rows, prepareDashboardRequests: async rows => rows, requestsVisibleToSession: rows => rows,
     currentUserRecord: async session => ({site: users[session.login]}), userSiteScope: user => ({sites: [user.site]}),
     reportScopeIncludesSite: (scope, site) => scope.sites.includes(site),
     currentDataRevisions: async () => ({'request-feed': 7}),
