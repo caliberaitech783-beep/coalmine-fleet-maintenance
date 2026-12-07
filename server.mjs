@@ -6723,7 +6723,7 @@ async function attachDailyRemarks(rows,client=pool){
 
 async function prepareDashboardRequests(rows,client=pool){
   if(!rows.length)return rows;
-  // Daily update history is fetched only when a dashboard drilldown opens.
+  // Daily update history is fetched only when a dashboard drilldown is opened.
   const {rows:equipmentRows}=await client.query(`SELECT record_data FROM master_records WHERE master_name='Equipment master'`);
   return requestsWithDoorNumbers(rows,equipmentRows.map(row=>row.record_data)).map((row)=>({
     ...row,delayedReason:approvedDelayedReason(row.delayedReason),dailyRemarks:[],

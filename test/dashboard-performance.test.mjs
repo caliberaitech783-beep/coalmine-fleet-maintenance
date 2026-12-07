@@ -24,7 +24,7 @@ test("unchanged fleet and request polls do not rebuild the dashboard", () => {
 });
 
 test("closed drilldowns skip asset-to-request enrichment and table searches stay responsive", () => {
-  assert.match(main, /const assetDrilldownRows = !assetDrilldown \? \[\]/);
+  assert.match(main, /const rawAssetDrilldownRows = !assetDrilldown \? \[\]/);
   assert.match(main, /function DashboardCardSearch/);
   assert.ok((main.match(/useDeferredValue\(query\)/g) || []).length >= 3);
 });

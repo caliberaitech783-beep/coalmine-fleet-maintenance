@@ -86,7 +86,7 @@ const viewStart = source.indexOf('<div className="mine-site-road-view">');
 const view = source.slice(viewStart, source.indexOf(" : <FleetDataState", viewStart));
 const viewCode = (await transformWithOxc(`const tree = (${view});`, "AvailabilityView.jsx", { jsx: { runtime: "classic" } })).code;
 const drilldownStart = source.indexOf("  const rowsForAssetDrilldown =");
-const drilldownCode = source.slice(drilldownStart, source.indexOf("  const assetDrilldownRows =", drilldownStart));
+const drilldownCode = source.slice(drilldownStart, source.indexOf("  const rawAssetDrilldownRows =", drilldownStart));
 const all = (tree, predicate) => {
   const found = [];
   const visit = node => {
