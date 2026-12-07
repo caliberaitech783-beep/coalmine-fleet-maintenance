@@ -223,7 +223,7 @@ test('the shared read windows close on feed-changing writes, on the bridge verif
   const guard=slice('const requestFeedCache=createFeedCache(','const port=Number(');
   assert.match(guard,/const membershipUserRecords=new Map\(\),dashboardAuthorizations=new Map\(\);/);
   assert.match(guard,/const clearMisReadWindows=\(\)=>\{[^\n]*dashboardAuthorizations\.clear\(\);\};/);
-  assert.match(guard,/function closeFeedWindows\(res\)\{\n\s*requestFeedCache\.clear\(\);clearMisReadWindows\(\);\n\s*res\.on\('finish',\(\)=>requestFeedCache\.clear\(\)\);res\.on\('finish',clearMisReadWindows\);\n\}/);
+  assert.match(guard,/function closeFeedWindows\(res\)\{\n\s*requestFeedCache\.clearUnversioned\(\);clearMisReadWindows\(\);\n\s*res\.on\('finish',\(\)=>requestFeedCache\.clearUnversioned\(\)\);res\.on\('finish',clearMisReadWindows\);\n\}/);
   assert.match(guard,/if\(requestFeedWriteInvalidates\(req\)\)\{closeFeedWindows\(res\);\}/);
   assert.match(server,/verifyRequest:\(req,res,next\)=>\{closeFeedWindows\(res\);return verifyMisTripCard\(req,res,next\);\},/,'the Pulse-II verification is the bridge\'s one write');
   assert.match(server,/CREATE TRIGGER production_first_trip_acceptances_revision_trigger\n\s*AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON production_first_trip_acceptances\n\s*FOR EACH STATEMENT EXECUTE FUNCTION bump_data_revision\('request-feed'\);/,

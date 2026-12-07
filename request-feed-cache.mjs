@@ -31,6 +31,14 @@ export function requestFeedWriteInvalidates({method, path} = {}) {
   return FEED_WRITE_ROUTES.some((prefix) => route === prefix || route.startsWith(`${prefix}/`));
 }
 
+// A feed named here keys its cache entry on the database revisions of every table it reads
+// (data_revisions, bumped by AFTER STATEMENT triggers on maintenance_requests, its daily
+// remarks, the first-trip acceptances and master_records, TRUNCATE included). Such an entry
+// invalidates itself: a write bumps the revision inside its own transaction, so the next poll
+// reads the new revision, misses this key and rebuilds. A feed belongs here only once its key
+// carries a revision for every table it reads.
+export const REVISION_KEYED_FEEDS = new Set(['workflow', 'dashboard', 'dashboard-equipment', 'info-pulse', 'lmv-fleet']);
+
 export function createFeedCache({ttlMs = 30_000, now = Date.now} = {}) {
   const entries = new Map();
   const inFlight = new Map();
@@ -41,6 +49,16 @@ export function createFeedCache({ttlMs = 30_000, now = Date.now} = {}) {
     // Invalidated rows cannot be reused; let their running query finish before
     // starting the next generation so write bursts cannot exhaust the pool.
     entries.clear();
+  }
+
+  // The per-write invalidation. clear() empties everything and stays the blunt instrument for
+  // restores and bulk rewrites; this drops only what a revision would not already invalidate.
+  // Until 7 Dec 2026 the write path used clear(), so a scanning burst (hundreds of saves an hour
+  // per site) rebuilt all four feeds continuously and the full fleet reads behind them exhausted
+  // the three-connection dashboard pool until polls timed out. An entry is kept only when it is
+  // both a declared revision-keyed feed and was actually stored under a revision.
+  function clearUnversioned() {
+    for (const [feed, entry] of entries) if (!REVISION_KEYED_FEEDS.has(feed) || !entry.revision) entries.delete(feed);
   }
 
   function read(load, revision = '', feed = 'workflow') {
@@ -76,6 +94,7 @@ export function createFeedCache({ttlMs = 30_000, now = Date.now} = {}) {
   return {
     read,
     clear,
+    clearUnversioned,
     get stats() {
       return {hits, reads, cached: entries.size > 0};
     },

@@ -240,8 +240,8 @@ const membershipUserRecords=new Map(),dashboardAuthorizations=new Map();
 const clearMisReadWindows=()=>{misBridgeFeedCache.clear();misBridgeFleetCache.clear();dieselMasterFeedCache.clear();membershipUserRecords.clear();dashboardAuthorizations.clear();};
 // Closes every shared read window now and again once the write has answered.
 function closeFeedWindows(res){
-  requestFeedCache.clear();clearMisReadWindows();
-  res.on('finish',()=>requestFeedCache.clear());res.on('finish',clearMisReadWindows);
+  requestFeedCache.clearUnversioned();clearMisReadWindows();
+  res.on('finish',()=>requestFeedCache.clearUnversioned());res.on('finish',clearMisReadWindows);
 }
 // Only writes that can change requests, remarks, first-trip acceptances or master data close the
 // windows (requestFeedWriteInvalidates). Sign-in, telemetry, notifications, tickets, Telegram,

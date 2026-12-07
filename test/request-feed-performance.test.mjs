@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
-import {createFeedCache,requestFeedWriteInvalidates} from '../request-feed-cache.mjs';
+import {createFeedCache,requestFeedWriteInvalidates,REVISION_KEYED_FEEDS} from '../request-feed-cache.mjs';
 
 const server = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -246,8 +246,9 @@ test('the requests route shares the feed and business writes clear it', () => {
   assert.match(server, /const requestFeedCache=createFeedCache\(\{ttlMs:300_000\}\);/);
   const guard = server.slice(server.indexOf('const requestFeedCache=createFeedCache('), server.indexOf('const port=Number('));
   assert.match(guard, /if\(requestFeedWriteInvalidates\(req\)\)\{/);
-  assert.match(guard, /requestFeedCache\.clear\(\);/);
-  assert.match(guard, /res\.on\('finish',\(\)=>requestFeedCache\.clear\(\)\);/);
+  // The write path drops only what a revision would not invalidate; clear() stays for restores.
+  assert.match(guard, /requestFeedCache\.clearUnversioned\(\);/);
+  assert.match(guard, /res\.on\('finish',\(\)=>requestFeedCache\.clearUnversioned\(\)\);/);
 
   const route = server.slice(server.indexOf("app.get('/api/requests',requireSession"), server.indexOf("app.get('/api/requests/conflict'"));
   assert.match(route, /const ownRowsOnly=query\.values\.length>0;/);
@@ -331,4 +332,61 @@ test('a click never waits for WhatsApp delivery to Meta', () => {
 
   const firstTrip = server.slice(server.indexOf('async function notifyProductionFirstTripPending('), server.indexOf("app.get('/api/tickets',"));
   assert.match(firstTrip, /setImmediate\(\(\)=>\{\s*sendWhatsAppNotifications\(pool,recipients,request\.ref,message,null,\{site:request\.site,purpose:'requestClosed'\}\)/);
+});
+
+test('a write keeps a revision-keyed feed and still rebuilds it when the revision moves', async () => {
+  const cache = createFeedCache();
+  let reads = 0;
+  const load = async () => { reads += 1; return [`generation-${reads}`]; };
+  assert.deepEqual(await cache.read(load, 'r1', 'lmv-fleet'), ['generation-1']);
+  // A save during a scanning burst. The revision has not moved, so the rows it would re-read are
+  // byte-for-byte the ones already held; rebuilding them is what exhausted the dashboard pool.
+  for (let save = 0; save < 200; save += 1) cache.clearUnversioned();
+  assert.deepEqual(await cache.read(load, 'r1', 'lmv-fleet'), ['generation-1']);
+  assert.equal(reads, 1, 'two hundred saves cost no extra fleet read while the data is unchanged');
+  // A write that actually changed the data bumps the revision inside its own transaction.
+  assert.deepEqual(await cache.read(load, 'r2', 'lmv-fleet'), ['generation-2']);
+  assert.equal(reads, 2, 'a changed revision is never served from the previous generation');
+});
+
+test('the write path still drops anything a revision would not invalidate', async () => {
+  const cache = createFeedCache();
+  let reads = 0;
+  const load = async () => { reads += 1; return reads; };
+  // Declared feed, but this caller passed no revision, so nothing would invalidate it.
+  assert.equal(await cache.read(load, '', 'workflow'), 1);
+  cache.clearUnversioned();
+  assert.equal(await cache.read(load, '', 'workflow'), 2, 'an unversioned entry has no guard of its own');
+  // A feed nobody declared revision-keyed.
+  assert.equal(await cache.read(load, 'r1', 'ad-hoc'), 3);
+  cache.clearUnversioned();
+  assert.equal(await cache.read(load, 'r1', 'ad-hoc'), 4, 'an undeclared feed is still dropped on every write');
+  // clear() keeps its blunt meaning for restores and bulk rewrites.
+  await cache.read(load, 'r1', 'lmv-fleet');
+  cache.clear();
+  await cache.read(load, 'r1', 'lmv-fleet');
+  assert.equal(reads, 6, 'clear() still empties revision-keyed feeds too');
+});
+
+test('every feed read through the shared cache is declared revision-keyed', () => {
+  // A feed name that is read through this cache but missing from the set would be rebuilt by
+  // every save again; a name left in the set after its read is gone would mislead the next reader.
+  const lmvApi = readFileSync(new URL('../lmv-fleet-api.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const namesIn = (source, receiver) => {
+    const found = new Set();
+    for (let at = source.indexOf(receiver); at >= 0; at = source.indexOf(receiver, at + 1)) {
+      let i = at + receiver.length, depth = 1, args = '';
+      while (i < source.length && depth > 0) {
+        const ch = source[i];
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth -= 1;
+        if (depth > 0) args += ch;
+        i += 1;
+      }
+      for (const [, name] of args.matchAll(/'([a-z][a-z-]*)'/g)) found.add(name);
+    }
+    return found;
+  };
+  const used = new Set([...namesIn(server, 'requestFeedCache.read('), ...namesIn(lmvApi, 'feedCache.read(')]);
+  assert.deepEqual([...used].sort(), [...REVISION_KEYED_FEEDS].sort());
 });
