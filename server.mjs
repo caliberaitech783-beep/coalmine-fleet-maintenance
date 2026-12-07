@@ -6721,6 +6721,14 @@ async function attachDailyRemarks(rows,client=pool){
   return rows.map((row)=>({...row,delayedReason:approvedDelayedReason(row.delayedReason),dailyRemarks:grouped.get(row.ref)||[]}));
 }
 
+async function prepareDashboardRequests(rows,client=pool){
+  if(!rows.length)return rows;
+  const {rows:equipmentRows}=await client.query(`SELECT record_data FROM master_records WHERE master_name='Equipment master'`);
+  return requestsWithDoorNumbers(rows,equipmentRows.map(row=>row.record_data)).map((row)=>({
+    ...row,delayedReason:approvedDelayedReason(row.delayedReason),dailyRemarks:[],
+  }));
+}
+
 // Site and role routing with the WhatsApp on/off switches ignored, for Telegram.
 function routingReportSettings(settings){
   return {...settings,enabled:true,events:Object.fromEntries(Object.entries(settings.events||{}).map(([key,event])=>[key,{...event,enabled:true}]))};
@@ -6877,6 +6885,33 @@ app.get('/api/reports/bd-ageing',requireSession,bdAgeingReportHandler({
   },
 }));
 
+app.post('/api/dashboard/request-remarks',requireSession,async(req,res,next)=>{
+  try{
+    const client=req.dashboardReadPool||pool;
+    const operationalRole=req.session.role==='normal'&&['Production User','Maintenance User','MIS User'].includes(req.session.assignedRole);
+    const generalDashboard=req.session.assignedRole==='General User'&&req.session.permissions?.viewDashboardRequests===true;
+    if(req.session.role!=='super'&&!operationalRole&&!generalDashboard&&req.session.permissions?.readRequests!==true)
+      return res.status(403).json({error:'Your assigned role is not authorized to view maintenance requests.'});
+    const refs=[...new Set((Array.isArray(req.body?.references)?req.body.references:[]).map(value=>String(value||'').trim()).filter(Boolean))].slice(0,1000);
+    if(!refs.length)return res.json({});
+    const {rows}=await client.query(`SELECT reference AS ref,site,requester_login AS "requesterLogin",delayed_reason AS "delayedReason"
+      FROM maintenance_requests WHERE archived_at IS NULL AND reference=ANY($1::text[])`,[refs]);
+    let scopedSite=null,scopedManagerSites=null;
+    if(req.session.role==='normal')scopedSite=userSiteScope(await currentUserRecord(req.session,client));
+    if(req.session.role==='super'&&req.session.permissions?.adminLevel==='Manager'){
+      const manager=await currentUserRecord(req.session,client);
+      scopedManagerSites=managerReportScope({...manager,site:assignedUserSiteName(manager)}).sites;
+    }
+    const siteVisibleRows=scopedManagerSites!==null
+      ? rows.filter(row=>reportScopeIncludesSite({sites:scopedManagerSites},row.site))
+      : scopedSite===null?rows:scopedSite?rows.filter(row=>reportScopeIncludesSite(scopedSite,row.site)):[];
+    const visibleRows=requestsVisibleToSession(siteVisibleRows,req.session);
+    const withRemarks=await attachDailyRemarks(visibleRows,client);
+    res.set('Cache-Control','private, no-store');
+    res.json(Object.fromEntries(withRemarks.map(row=>[row.ref,row.dailyRemarks||[]])));
+  }catch(error){next(error)}
+});
+
 app.get('/api/requests',requireSession,async(req,res,next)=>{
   try{
     const client=req.dashboardReadPool||pool;
@@ -6923,7 +6958,10 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
     // other role reads the same full feed, so those polls share one read and its
     // remarks for a few seconds instead of repeating both per user.
     const ownRowsOnly=query.values.length>0;
-    const readFeed=async()=>attachDailyRemarks((await client.query(query)).rows,client);
+    const readFeed=async()=>{
+      const requestRows=(await client.query(query)).rows;
+      return dashboardScope?prepareDashboardRequests(requestRows,client):attachDailyRemarks(requestRows,client);
+    };
     const rows=ownRowsOnly?await readFeed():await requestFeedCache.read(readFeed,JSON.stringify(revisions),dashboardScope?'dashboard':'workflow');
     const visiblePayload=()=>{
       const siteVisibleRows=scopedManagerSites!==null

@@ -35,7 +35,7 @@ test('dashboard read keeps all active requests and first-trip details with one j
   const bindings = {
     app:{get(_path, _guard, run){handler=run;}}, requireSession(){},
     pool:{query:({text,values}) => db.query(text,values)}, ...projections,
-    requestFeedCache:createFeedCache(), attachDailyRemarks:async rows => rows, requestsVisibleToSession:rows => rows,
+    requestFeedCache:createFeedCache(), attachDailyRemarks:async rows => rows, prepareDashboardRequests:async rows => rows, requestsVisibleToSession:rows => rows,
     currentUserRecord:async()=>({}),userSiteScope:()=>null,
   };
   new Function(...Object.keys(bindings), route)(...Object.values(bindings));
@@ -284,6 +284,7 @@ test('dashboard requests can authenticate and load when the shared pool is satur
     dashboardRequestProjection:'reference AS ref', requestFeedCache:createFeedCache(),
     currentDataRevisions:async (_keys, client) => {assert.equal(client,dashboardReadPool);return {};},
     attachDailyRemarks:async (rows, client) => {assert.equal(client,dashboardReadPool);return rows;},
+    prepareDashboardRequests:async (rows, client) => {assert.equal(client,dashboardReadPool);return rows;},
     requestsVisibleToSession:rows => rows,
     currentUserRecord:async (_session,client) => {assert.equal(client,dashboardReadPool);return {site:'Assigned site'};},
     assignedUserSiteName:user => user.site,

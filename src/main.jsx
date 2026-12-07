@@ -2056,6 +2056,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
   const dashboardReconnecting = Boolean(lastVerified);
   const dashboardUpdatedAt = lastVerified?.updatedAt;
   const [assetDrilldown, setAssetDrilldown] = useState("");
+  const [dashboardRemarks, setDashboardRemarks] = useState({});
   const [movementBrowseScope, setMovementBrowseScope] = useState(null);
   const updateMovementBrowseScope = useCallback(({ region, site }) => {
     setMovementBrowseScope({ key: assetDrilldown, region, site });
@@ -2846,7 +2847,22 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
   // Building fleetAssetRequestDetails links every visible asset to its active
   // request. Do it only while a drilldown is open; the closed dashboard does
   // not consume these rows at all.
-  const assetDrilldownRows = !assetDrilldown ? [] : requestDrilldownKey(assetDrilldown) ? rowsForAssetDrilldown(assetDrilldown) : fleetAssetRequestDetails(rowsForAssetDrilldown(assetDrilldown), fleetDrilldownRequests(assetDrilldown));
+  const rawAssetDrilldownRows = !assetDrilldown ? [] : requestDrilldownKey(assetDrilldown) ? rowsForAssetDrilldown(assetDrilldown) : fleetAssetRequestDetails(rowsForAssetDrilldown(assetDrilldown), fleetDrilldownRequests(assetDrilldown));
+  const dashboardRemarkReferences = [...new Set(rawAssetDrilldownRows.map(row=>String(row.requestReference||"").trim()).filter(ref=>ref&&ref!=="—"))];
+  const dashboardRemarkKey = dashboardRemarkReferences.join("|");
+  useEffect(()=>{
+    if(!assetDrilldown||!dashboardRemarkReferences.length)return undefined;
+    const controller=new AbortController();
+    fetch("/api/dashboard/request-remarks",{
+      method:"POST",signal:controller.signal,headers:{Authorization:`Bearer ${authToken}`,"Content-Type":"application/json"},
+      body:JSON.stringify({references:dashboardRemarkReferences}),
+    }).then(response=>readApiJson(response,"Could not load daily updates."))
+      .then(remarks=>setDashboardRemarks(current=>({...current,...remarks})))
+      .catch(error=>{if(error.name!=="AbortError")console.error("Dashboard daily updates could not be loaded.",error);});
+    return()=>controller.abort();
+  },[assetDrilldown,dashboardRemarkKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const assetDrilldownRows = rawAssetDrilldownRows.map(row=>dashboardRemarks[row.requestReference]
+    ? {...row,dailyRemarks:dashboardRemarks[row.requestReference]}:row);
   const movementDrilldown = assetDrilldown.startsWith("movement:") || assetDrilldown.startsWith("balance:");
   const assetDrilldownRegions = availableRegions.map((region) => ({
     ...region,
