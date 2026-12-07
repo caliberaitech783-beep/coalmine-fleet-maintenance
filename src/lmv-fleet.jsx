@@ -11,18 +11,28 @@ export function useLmvFleet(token) {
   const [state,setState]=useState({token,records:[],scope:null,loaded:false,error:'',generatedAt:''});
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
-    let active=true,controller;
+    let active=true,controller,etag='';
     setState(previous=>previous.token===token?previous:{token,records:[],scope:null,loaded:false,error:'',generatedAt:''});
     const load=async()=>{
       controller?.abort();controller=new AbortController();
       const timeout=setTimeout(()=>controller.abort(),15000);
       try {
-        const response=await fetch('/api/lmv-fleet',{headers:{Authorization:`Bearer ${token}`},cache:'no-store',signal:controller.signal});
+        const response=await fetch('/api/lmv-fleet',{headers:{Authorization:`Bearer ${token}`,...(etag?{'If-None-Match':etag}:{})},cache:'no-store',signal:controller.signal});
+        // The server answers an unchanged snapshot with 304 and no body. Re-publishing identical
+        // records rebuilt every LMV chart and table for nothing, so this clears a visible error
+        // from a recovered retry and otherwise leaves the rendered fleet exactly as it is.
+        if(response.status===304){
+          if(!etag)throw new Error('LMV fleet data could not be verified. Retry.');
+          if(active)setState(previous=>previous.error?{...previous,error:''}:previous);
+          return;
+        }
         const data=await response.json();
         if(!response.ok)throw Object.assign(new Error(data.error||'Could not load LMV fleet.'),{status:response.status});
         if(!Array.isArray(data.records)||!data.scope)throw new Error('Invalid LMV fleet response.');
+        etag=response.headers?.get?.('etag')||'';
         if(active)setState({token,...data,loaded:true,error:''});
-      }catch(error){if(active)setState(previous=>[401,403].includes(error.status)?{token,records:[],scope:null,loaded:false,error:error.message}:({...previous,error:error.name==='AbortError'?'LMV loading timed out. Retry.':error.message}));}
+      }catch(error){if([401,403].includes(error.status))etag='';
+        if(active)setState(previous=>[401,403].includes(error.status)?{token,records:[],scope:null,loaded:false,error:error.message}:({...previous,error:error.name==='AbortError'?'LMV loading timed out. Retry.':error.message}));}
       finally{clearTimeout(timeout);}
     };
     const stop=watchRequestRefresh(load,{win:window,doc:document,initial:true});

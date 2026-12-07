@@ -28,7 +28,9 @@ test('the lower-row Breakdown legend opens the LMV breakdown list by click or ke
 test('LMV route and one-time demo seed are wired into the application',()=>{
   const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
   assert.match(server,/await seedLmvDemoRecords\(client\)/);
-  assert.match(server,/registerLmvFleet\(app,\{pool,requireSession,currentDashboardAuthorization\}\)/);
+  // The shared feed cache and the revision/ETag helpers are what keep a burst of dashboard
+  // polls down to one fleet read, so the wiring that supplies them is pinned here too.
+  assert.match(server,/registerLmvFleet\(app,\{pool,requireSession,currentDashboardAuthorization,currentDataRevisions,privateVersionEtag,sendPrivateNotModified,feedCache:requestFeedCache\}\)/);
 });
 
 test('LMV header Breakdown adds displayed non-OEM balance and OEM without changing report counts',async()=>{
@@ -165,4 +167,102 @@ test('Total Fleet exports include separate LMV counts and a combined fleet colum
   assert.equal(value('LMV BD'),2);
   assert.equal(value('LMV BD (%)'),'40.0');
   assert.equal(value('Combined fleet including LMV'),35);
+});
+
+// One registration, many callers: the dashboard pool has three connections for the whole site,
+// so what matters is how many fleet reads a burst of polls actually costs.
+function setupSharedApi({records=lmvDemoRecords(),requests=[]}={}) {
+  let handler;const queries=[];const state={revision:'r1'};
+  const client={async query(sql){queries.push(sql);return {rows:sql.includes('FROM master_records')?records.map((record,index)=>({id:index+1,record_data:record})):requests};}};
+  registerLmvFleet({get(_path,_auth,callback){handler=callback;}},{
+    pool:client,requireSession(){},
+    currentDashboardAuthorization:async(session,readClient)=>{assert.equal(readClient,client);return session.authorization;},
+    currentDataRevisions:async()=>({'request-feed':state.revision,'master-data':state.revision}),
+    privateVersionEtag:(namespace,revisions,scope)=>`"${namespace}:${JSON.stringify(revisions)}:${JSON.stringify(scope)}"`,
+    sendPrivateNotModified(req,res,etag){
+      if(req.get('If-None-Match')!==etag)return false;
+      res.set('ETag',etag);res.status(304).end();return true;
+    },
+  });
+  const call=async(authorization,ifNoneMatch='')=>{
+    const headers=ifNoneMatch?{'if-none-match':ifNoneMatch}:{};
+    const req={session:{authorization},dashboardReadPool:client,get:name=>headers[name.toLowerCase()]};
+    const res={code:200,headers:{},ended:false,data:undefined,
+      set(name,value){this.headers[String(name).toLowerCase()]=value;return this;},
+      vary(){return this;},status(code){this.code=code;return this;},
+      end(){this.ended=true;return this;},json(data){this.data=data;return this;}};
+    await handler(req,res,error=>{throw error;});
+    return res;
+  };
+  return {queries,call,state};
+}
+
+const misUser=site=>({session:{role:'normal',assignedRole:'MIS User'},user:{site}});
+
+test('one LMV read answers every open dashboard until a write bumps its revision',async()=>{
+  const api=setupSharedApi();
+  const first=await api.call(misUser('Majri OC'));
+  assert.equal(first.code,200);
+  assert.equal(api.queries.length,3,'the first caller pays for the snapshot');
+  const second=await api.call(misUser('Majri OC'));
+  assert.equal(second.code,200);
+  assert.equal(api.queries.length,3,'a later poll reuses it instead of queueing three more reads');
+  assert.deepEqual(second.data.records,first.data.records);
+  api.state.revision='r2';
+  assert.equal((await api.call(misUser('Majri OC'))).code,200);
+  assert.equal(api.queries.length,6,'a write that bumps the revision is read again on the next poll');
+});
+
+test('a shared LMV snapshot still limits every account to its own sites',async()=>{
+  const api=setupSharedApi();
+  const majri=await api.call(misUser('Majri OC'));
+  const sasti=await api.call(misUser('Sasti OC'));
+  assert.equal(api.queries.length,3,'both accounts are answered by one read');
+  assert.ok(majri.data.records.length>0&&sasti.data.records.length>0);
+  assert.ok(majri.data.records.every(record=>recordBelongsToSite(record,'Majri OC')));
+  assert.ok(sasti.data.records.every(record=>recordBelongsToSite(record,'Sasti OC')));
+  const sastiDoors=new Set(sasti.data.records.map(record=>record.door));
+  assert.ok(majri.data.records.every(record=>!sastiDoors.has(record.door)),'a cached snapshot never widens a scope');
+  assert.ok([...majri.data.records,...sasti.data.records].every(record=>!('ref' in record)));
+});
+
+test('an unchanged LMV snapshot revalidates as 304 without reading the fleet again',async()=>{
+  const api=setupSharedApi();
+  const first=await api.call(misUser('Majri OC'));
+  const etag=first.headers.etag;
+  assert.ok(etag,'a 200 carries the ETag the next poll revalidates with');
+  const repeat=await api.call(misUser('Majri OC'),etag);
+  assert.equal(repeat.code,304);
+  assert.equal(repeat.data,undefined,'a 304 sends no body');
+  assert.equal(api.queries.length,3,'revalidation never re-reads the fleet');
+  const other=await api.call(misUser('Sasti OC'));
+  assert.notEqual(other.headers.etag,etag,"another account's ETag can never satisfy this one's revalidation");
+  assert.equal((await api.call(misUser('Majri OC'),other.headers.etag)).code,200,'a mismatched ETag is answered in full');
+});
+
+test('the live fleet index serves the LMV read instead of scanning every case',async()=>{
+  const api=readFileSync(new URL('../lmv-fleet-api.mjs',import.meta.url),'utf8');
+  const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+  const predicate="archived_at IS NULL AND (lower(trim(status))<>'closed' OR vehicle_idle=TRUE)";
+  assert.ok(api.includes(`WHERE ${predicate}`),'the LMV read still uses the predicate the index is built for');
+  const marker='CREATE INDEX CONCURRENTLY IF NOT EXISTS maintenance_requests_live_fleet_idx';
+  const tail=server.slice(server.indexOf(marker));
+  const definition=tail.slice(0,tail.indexOf('`'));
+  assert.equal(definition.replace(/\s+/g,' ').includes(predicate.replace(/\s+/g,' ')
+    .replace("lower(trim(status))<>'closed'","lower(trim(status)) <> 'closed'")
+    .replace('vehicle_idle=TRUE','vehicle_idle = TRUE')),true,'the index predicate matches the read');
+  const db=new PGlite();
+  try {
+    await db.exec(`CREATE TABLE maintenance_requests(id BIGSERIAL PRIMARY KEY,reference TEXT,site TEXT,
+      status TEXT,vehicle_idle BOOLEAN NOT NULL DEFAULT FALSE,archived_at TIMESTAMPTZ)`);
+    await db.exec(`INSERT INTO maintenance_requests (reference,site,status,vehicle_idle)
+      SELECT 'BD-'||g,'Majri OC',CASE WHEN g%1000=0 THEN 'In progress' ELSE 'Closed' END,FALSE
+      FROM generate_series(1,20000) g`);
+    await db.exec(definition.replace('CONCURRENTLY ',''));
+    await db.exec('ANALYZE maintenance_requests');
+    const plan=(await db.query(`EXPLAIN SELECT reference FROM maintenance_requests WHERE ${predicate}`))
+      .rows.map(row=>row['QUERY PLAN']).join('\n');
+    assert.match(plan,/maintenance_requests_live_fleet_idx/);
+    assert.doesNotMatch(plan,/Seq Scan/);
+  } finally { await db.close(); }
 });

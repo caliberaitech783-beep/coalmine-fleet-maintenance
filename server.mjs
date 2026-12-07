@@ -9195,7 +9195,7 @@ app.patch('/api/requests/:reference/delayed-reason',requireSession,requireMainte
 
 // Vite fingerprints every file under /app-assets, so a deploy changes the URL and
 // browsers may keep these for a year. index.html is still revalidated.
-registerLmvFleet(app,{pool,requireSession,currentDashboardAuthorization});
+registerLmvFleet(app,{pool,requireSession,currentDashboardAuthorization,currentDataRevisions,privateVersionEtag,sendPrivateNotModified,feedCache:requestFeedCache});
 registerBreakdownResponsibilityRoute();
 registerReopenBreakdownRoute();
 // Legacy directory snapshots embed unfiltered phone numbers. Use the protected API.
@@ -9300,6 +9300,14 @@ async function initializeDatabase(){
     // each lookup read the whole Users & employees master. Built without blocking writes.
     await pool.query("CREATE INDEX CONCURRENTLY IF NOT EXISTS users_login_lookup ON master_records ((lower(trim(record_data->>'login')))) WHERE master_name='Users & employees'")
       .catch(error=>console.error('The login lookup index could not be created; lookups continue without it.',error.message));
+    // The live LMV fleet read matches this predicate exactly. maintenance_requests_active_site_idx
+    // cannot serve it: that index is partial on lower(trim(status))<>'closed', and the vehicle_idle
+    // branch selects rows outside that predicate, so the planner fell back to a sequential scan of
+    // the whole table on every dashboard refresh. Built without blocking writes.
+    await pool.query(`CREATE INDEX CONCURRENTLY IF NOT EXISTS maintenance_requests_live_fleet_idx
+      ON maintenance_requests (site)
+      WHERE archived_at IS NULL AND (lower(trim(status)) <> 'closed' OR vehicle_idle = TRUE)`)
+      .catch(error=>console.error('The live fleet index could not be created; fleet reads continue without it.',error.message));
     await misSharedSignIn.initialize();
     await dieselSharedSignIn.initialize()
       .catch(error=>console.error('Diesel sign-in initialization failed:',error.message));
