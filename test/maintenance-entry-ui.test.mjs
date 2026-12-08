@@ -472,3 +472,19 @@ test('failed combined save retains the add-on draft and leaves the original unsa
   assert.match(textContent(tree),/Save failed; retry/);assert.equal(app.saved.length,0);
   assert.equal(all(tree,node=>node.type==='textarea'&&node.props.name==='complaint')[0].props.defaultValue,'Coolant leak');
 });
+
+for(const [original,next,category,subCategory] of [['Scheduled','WGM','WGM','WGM'],['WGM','Scheduled','SCHEDULED SERVICE','HOUR SERVICE 250']])test(original+' closure offers and saves '+next+' follow-up',async()=>{
+  const Fields=()=>null;
+  const app=closeHarness({category:original==='Scheduled'?'SCHEDULED SERVICE':'WGM',classification:{version:1,repairType:original}}, {allowAddon:true}, {
+    classificationActive:()=>true,classificationError,RepairClassificationFields:Fields,
+    classificationFromForm:form=>Object.fromEntries(['repairType','breakdownCategory','breakdownSubCategory'].map(key=>[key,form.get(key)])),
+  });
+  await app.submit(app.render());let tree=app.render();
+  all(tree,node=>node.type==='button'&&textContent(node)==='Yes — add-on request')[0].props.onClick();tree=app.render();
+  const shortcut=all(tree,node=>node.type==='button'&&textContent(node)===(next==='Scheduled'?'Scheduled Service':'WGM'))[0];
+  assert.ok(shortcut);shortcut.props.onClick();tree=app.render();
+  assert.equal(all(tree,node=>node.type===Fields).at(-1).props.initial.repairType,next);
+  await all(tree,node=>node.type==='form').at(-1).props.onSubmit({preventDefault(){},stopPropagation(){},currentTarget:{repairType:next,breakdownCategory:category,breakdownSubCategory:subCategory,complaint:'Follow-up work'}});
+  await app.submit(app.render());
+  assert.equal(app.saved.length,1);assert.equal(app.saved[0].addonRequest.classification.repairType,next);assert.equal(app.saved[0].ideal,false);
+});

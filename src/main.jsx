@@ -11029,7 +11029,10 @@ function CloseRequestForm({ request, linkedRequests = [], equipmentRecords = [],
       }}>
         <label>Vehicle<input value={request.door || request.chassis || ''} readOnly /></label>
         <label>Site<input value={request.site || ''} readOnly /></label>
-        {classificationActive() ? <RepairClassificationFields initial={addonDraft.current?.classification} required /> : <>
+        {classificationActive() ? <>
+          <div className="full"><span>Additional service</span> <button type="button" onClick={()=>{addonDraft.current=null;setAddonCategory(repairTypeKey(request.classification?.repairType || request.category)==='wgm'?'Scheduled':'WGM');}}>{repairTypeKey(request.classification?.repairType || request.category)==='wgm'?'Scheduled Service':'WGM'}</button><small> Select to create this follow-up, or choose another repair type below.</small></div>
+          <RepairClassificationFields key={addonCategory} initial={addonDraft.current?.classification || (addonCategory ? {repairType:addonCategory} : undefined)} required />
+        </> : <>
         <label>Repair type *<select name="category" required value={addonCategory} disabled={!repairTypesLoaded || submitting} onChange={event=>setAddonCategory(event.target.value)}><option value="">{repairTypesLoaded?'Select repair type':'Loading repair types…'}</option>{addonOptions.map(value=><option key={value} value={value}>{value}</option>)}</select></label>
         <BreakdownSubCategorySelect key={addonCategory} category={addonCategory} initialValue={addonDraft.current?.subCategory || ''} required />
         </>}
