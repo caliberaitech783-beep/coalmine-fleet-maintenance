@@ -1,4 +1,5 @@
 import {lockBodyScroll} from './body-scroll-lock.mjs';
+import {buildClosureFollowupReport} from './closure-followup-report.mjs';
 import {categoryLabel,categoriesForRepairType,subCategoriesForCategory,requestCategoryLabel} from '../repair-classification.mjs';
 import RepairClassificationFieldsView,{classificationFromForm} from './repair-classification-fields.jsx';
 import {classificationActive,classificationError} from '../repair-classification.mjs';
@@ -8321,6 +8322,7 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
     columns: report.columns.map((column) => column.key === "status" && !column.render ? { ...column, render: (row) => <Status>{column.value(row) || "—"}</Status> } : column),
   })), [shiftScopedReportRequests, equipmentRecords, transferRecords, shiftRecords, reportFrom, availabilityFrom, reportTo, availabilityTo, reportNow, showAllAcceptances, activeCategory.id, reportZipOpen]);
   const reportGroups = [
+    buildClosureFollowupReport(reportRequests,equipmentRecords),
     ...legacyReportGroups.filter((report) => report.category === "general"&&!REMOVED_REPORT_TITLES.has(report.title)),
     {category: "vehicle-history", title: VEHICLE_HISTORY_REPORT, description: "Every vehicle with its door number, latest available driver, make, model, location, identity details, and lifetime breakdown count. Select a door number for the complete chronology.", rows: vehicleHistoryReportRows, columns: vehicleHistoryOverviewColumns, dateValue: (row) => row.latestBreakdownAt || reportGeneratedAt, emptyMessage: "No vehicles are available in the equipment master or request history", rowKey: (row) => `vehicle-${row.vehicleKey}`},
     {category: "vehicle-history", title: MAXIMUM_VEHICLE_BREAKDOWN_REPORT, description: "Month-wise repeat-breakdown ranking. Narrow the result by region and site, then select a count to see every time and reason.", rows: maximumVehicleBreakdownRows, columns: maximumBreakdownColumns, dateValue: (row) => row.breakdowns.at(-1)?.start, emptyMessage: "No vehicle breakdowns match the selected month and location", rowKey: (row) => `maximum-${row.vehicleKey}`, breakdownScopeFilter: true},
