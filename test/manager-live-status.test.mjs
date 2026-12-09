@@ -66,6 +66,7 @@ function managerHarness(equipment, equipmentState = {}) {
     recordBelongsToSite, managerRoleSelection, visibleInMisRequests, visibleInMisHistory, isProductionFirstTripPending,
     equipmentGroupLabel: (row) => row.group || row.category || "Unspecified",
     useDashboardEquipment: () => ({ records: equipment, loaded: true, scope: { restrictToScope: true, allowedSites: ["Sasti OB"] }, ...equipmentState }),
+    useLmvFleet: () => ({records: [], loaded: true}),
     preventTableAutoScroll: () => {}, BreakdownTable, MobileWorkflowTable, DashboardRecordBrowser, Modal, RequestDataState, FleetDataState, ManagerIdleConfirmation, ConnectionRecoveryNotice: DashboardConnectionNotice,
     ActionsTable: Null, Status: Null, RequestTimelineButton: Null, MaintenanceRemarks: Null, REGION_DATA: [], formatTwelveHourDateTime: (value) => value, formatDisplayTime: (value) => value, authToken: "fixture-token",
     ShieldCheck: Null, ChevronRight: Null, Plus: Null, ManagerCreateRequestForm,

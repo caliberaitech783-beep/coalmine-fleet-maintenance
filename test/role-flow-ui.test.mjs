@@ -61,6 +61,7 @@ function harness(name, extra = {}) {
     React, useState, useNavigationState: (_key, initial) => useState(initial), useRef: value => useState(() => ({current: value}))[0], useEffect: () => {}, useMemo: fn => fn(),
     window: {matchMedia: () => ({matches: false})}, vehicles: [], useMasterRecords: () => [equipment, null, true],
     useDashboardEquipment: () => ({records: equipment, loaded: true, scope: {restrictToScope: true, allowedSites: ["Sasti OB"]}}),
+    useLmvFleet: () => ({records: [], loaded: true}),
     visibleInProductionHistory, visibleInMaintenanceHistory, visibleInMisRequests, visibleInMisHistory,
     recordBelongsToSite, recordsForSite, liveEquipmentMetrics, liveEquipmentRoadStatus, liveEquipmentRoadStatuses, managerRoleSelection, requestsVisibleToMisWorkspace,
     isProductionFirstTripPending,
@@ -91,6 +92,20 @@ const idle = {...accepted, status: "Idle", idealRequestedBy: "Sanskar Manohare",
 const closed = {...idle, status: "Closed", closedBy: "maimaintenance manager", idealApprovedBy: "maimaintenance manager", closedAt: "2026-09-08 12:00:00"};
 const verified = {...closed, productionFirstTripAt: "2026-09-08 12:30:00", productionFirstTripBy: "Production Team", verifiedAt: "2026-09-08 13:00:00", verifiedBy: "Damini Rai"};
 const normalProps = (role, row) => ({embedded: true, session: {assignedRole: role, location: "Sasti OB", permissions: {editRequests: role === "Maintenance User", closeRequests: role === "Maintenance User", verifyRequests: role === "MIS User"}}, requests: [row]});
+
+for (const role of ["Project Manager", "Production Manager", "Maintenance Manager", "MIS Manager"]) test(`${role}: LMV door survives manager request enrichment with separate fleet counts`, () => {
+  const lmv = {equipmentName: 'LMV12 - MH34AB1234', reg: 'MH34AB1234', chassisNo: 'LMV-CH12', currentLocation: 'Sasti OB', group: 'LMV'};
+  const request = {...accepted, ...(role === 'MIS Manager' ? {status:'Closed', closedAt:'2026-09-08 12:00:00'} : {}), ref: 'REQ-LMV-MANAGER', equipmentGroup: 'LMV', door: lmv.reg, reg: lmv.reg, chassis: lmv.chassisNo};
+  const app = harness('ManagerDashboard', {
+    requestWithEquipmentMasterDetails,
+    useLmvFleet: () => ({records: [lmv], loaded: true}),
+  });
+  const tree = app.render({managerRole: role, requests: [request]});
+  const rows = all(tree, node => [BreakdownTable, MobileWorkflowTable].includes(node.type)).flatMap(node => node.props.rows || []);
+  assert.ok(rows.some(row => row.ref === request.ref), 'manager displays LMV request');
+  for (const row of rows.filter(row => row.ref === request.ref)) assert.equal(row.door, lmv.equipmentName);
+  assert.equal(request.door, lmv.reg);
+});
 
 test('Accepted status is enabled only in Maintenance Requests and close eligibility still requires acceptance', () => {
   const app = harness('Normal');

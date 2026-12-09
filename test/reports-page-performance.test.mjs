@@ -12,7 +12,7 @@ test("Reports page resolves road status as one indexed fleet snapshot", () => {
 });
 
 test("Reports normalize imported door labels before building vehicle history", () => {
-  assert.match(reportsPage, /requestsWithDoorNumbers\(requests, equipmentRecords\)\.map/);
+  assert.match(reportsPage, /requestsWithDoorNumbers\(requests, requestFleetRecords\)\.map/);
   assert.match(reportsPage, /reportDoor: request\.door,/);
 });
 

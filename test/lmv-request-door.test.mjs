@@ -35,3 +35,19 @@ test('workspace resolves LMV doors with both master feeds', () => {
   assert.match(normal, /\[\.\.\.equipmentRecords, \.\.\.lmvRequestRecords\]/);
   assert.match(normal, /siteRequests\.map\(\(request\)=>requestWithEquipmentMasterDetails\(request,requestFleetRecords\)\)/);
 });
+
+test('manager, administrator and report lookups include the scoped LMV fleet', () => {
+  const source = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
+  for (const [start, end] of [
+    ['function ManagerDashboard(', 'function Dashboard('],
+    ['function StandardReportsPage(', 'function WhatsAppReport('],
+    ['Breakdown = function BreakdownWithMasterEntry(', 'const OriginalEquipment'],
+  ]) {
+    const offset = source.indexOf(start);
+    const section = source.slice(offset, source.indexOf(end, offset + start.length));
+    assert.match(section, /useLmvFleet\(/, start);
+    assert.match(section, /\[\.\.\.equipmentRecords, \.\.\.lmvRequestRecords\]/, start);
+    assert.doesNotMatch(section, /(?:requestWithEquipmentMasterDetails|requestsWithDoorNumbers)\(request[s]?, equipmentRecords\)/, start);
+  }
+  assert.match(source, /requestsWithDoorNumbers\(scopedBreakdowns,\[\.\.\.scopedEquipment, \.\.\.lmvFleet.records\]\)/);
+});

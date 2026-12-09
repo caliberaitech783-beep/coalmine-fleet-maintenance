@@ -1806,6 +1806,8 @@ function ManagerDashboard({ managerRole, managerRoles = [], managerLocation = ""
   const availableRoles=managerRoles.length?managerRoles:[managerRole].filter(Boolean);
   const [activeManagerRole,setActiveManagerRole]=useNavigationState("main.activeManagerRole", availableRoles[0]||"Production Manager");
   const {records:equipmentRecords,scope:equipmentScope,loaded:equipmentLoaded,loadError:equipmentLoadError,updatedAt:equipmentUpdatedAt = 0,retry:retryEquipmentLoad}=useDashboardEquipment();
+  const {records:lmvRequestRecords = []} = useLmvFleet(authToken);
+  const requestFleetRecords = useMemo(() => [...equipmentRecords, ...lmvRequestRecords], [equipmentRecords, lmvRequestRecords]);
   const managerDataReady = equipmentLoaded && requestsLoaded;
   const managerReconnecting = managerDataReady && Boolean(equipmentLoadError || requestsError);
   const managerUpdatedAt = Math.min(requestsUpdatedAt || equipmentUpdatedAt, equipmentUpdatedAt || requestsUpdatedAt);
@@ -1815,7 +1817,7 @@ function ManagerDashboard({ managerRole, managerRoles = [], managerLocation = ""
   const restrictManagerScope=equipmentScope?.restrictToScope===true;
   const scopedRequests=equipmentLoaded?(managerAllowedSites?.length?requests.filter((request)=>managerAllowedSites.some((site)=>recordBelongsToSite(request,site))):restrictManagerScope?[]:requests):[];
   const managerData=useMemo(()=>{
-    const requestRows = scopedRequests.map((request) => requestWithEquipmentMasterDetails(request, equipmentRecords));
+    const requestRows = scopedRequests.map((request) => requestWithEquipmentMasterDetails(request, requestFleetRecords));
     const openRequests = requestRows.filter((request) => String(request.status || "").trim().toLowerCase() !== "closed");
     const maintenanceActiveRequests = openRequests.filter((request) => !isIdleVehicleRequest(request));
     const roadStatuses = liveEquipmentRoadStatuses(siteEquipment, requestRows);
@@ -1830,7 +1832,7 @@ function ManagerDashboard({ managerRole, managerRoles = [], managerLocation = ""
     const verifiedRequests = closedRequests.filter(visibleInMisHistory);
     const pendingVerification=requestRows.filter(visibleInMisRequests);
     return {requestRows,openRequests,maintenanceActiveRequests,roadStatuses,fleet,totalTypes,offRoadTypes,idleTypes,onRoadTypes,closedRequests,verifiedRequests,pendingVerification};
-  },[equipmentLoaded,equipmentRecords,equipmentScope,requests]);
+  },[equipmentLoaded,equipmentRecords,equipmentScope,requests,requestFleetRecords]);
   const {requestRows,openRequests,maintenanceActiveRequests,roadStatuses,fleet,totalTypes,offRoadTypes,idleTypes,onRoadTypes,closedRequests,verifiedRequests,pendingVerification}=managerData;
   const productionManagerView=["Project Manager","Production Manager"].includes(activeManagerRole);
   const productionFirstTripRows=productionManagerView?requestRows.filter((row)=>isProductionFirstTripPending(row)):[];
@@ -1929,7 +1931,7 @@ function ManagerDashboard({ managerRole, managerRoles = [], managerLocation = ""
 <article className="panel manager-detail-panel"><header><div><h2>{queueTab==="history"?"Closed request history":queueTab==="ideal"?"Idle requests awaiting on-road approval":queueTab==="firstTrip"?"Production first-trip entries":productionManagerView ? "Active production interruptions" : activeManagerRole === "Maintenance Manager" ? "Maintenance workload details" : "Requests awaiting verification"}</h2><p>{(queueTab==="firstTrip"?productionFirstTripRows:visibleDetailRows).length} record{(queueTab==="firstTrip"?productionFirstTripRows:visibleDetailRows).length === 1 ? "" : "s"} in this view</p></div></header>{queueTab==="firstTrip"?<><MobileWorkflowTable rows={productionFirstTripRows} exportTitle="Production First Trip Entry" showMakeModel showReason showClosedBy showClosedAt closedAtLabel="Closed date & time" closedTimeAfterStarted showMeterData showProductionFirstTrip showActions actionsFirst onProductionFirstTrip={setProductionFirstTrip} /><h3 className="sectiontitle">Production and MIS First Trip Timing Report</h3><MobileWorkflowTable rows={productionFirstTripReportRows} exportTitle="Production and MIS First Trip Timing Report" showStatusFilter={false} showMakeModel showClosedBy showClosedAt closedAtLabel="Maintenance on-road time" showVerifiedBy showVerifiedAt showProductionFirstTrip showMeterData startedFirst /></>:<BreakdownTable rows={visibleDetailRows} showMakeModel showReason showClosedBy={queueTab==="history"} showClosedAt={queueTab==="history"} showCompletionDetails={queueTab==="history"} showBreakdownDays={activeManagerRole !== "MIS Manager"} showTurnaroundTime={activeManagerRole === "MIS Manager"} onApproveIdeal={!managerReconnecting&&queueTab==="ideal"&&onApproveIdeal?(row)=>setIdleConfirmation({request:row,action:"approve"}):null} onCancelIdeal={!managerReconnecting&&queueTab==="ideal"&&canCancelIdle&&onCancelIdeal?(row)=>setIdleConfirmation({request:row,action:"cancel"}):null} onEdit={canUpdateRequests?(row)=>openRequestUpdate(row,"edit"):canUpdateResponsibility?(row)=>{if(row.acceptedAt) setRequestUpdate({kind:"responsibility",request:row});else alert("Maintenance must accept this vehicle before breakdown responsibility can be edited.");}:null} onRemark={canUpdateRequests?(row)=>openRequestUpdate(row,"remark"):null} onClose={canCloseRequests?(row)=>openRequestUpdate(row,"close"):null} stableToolbar />}</article>
     </>}
     {reopeningBreakdown&&canReopenRequests&&<Modal className="reopen-breakdown-modal" title="Reopen Breakdown" close={()=>setReopeningBreakdown(false)}><ReopenBreakdownForm requests={historyRows} close={()=>setReopeningBreakdown(false)} onSave={(reference,payload)=>onUpdateRequest(reference,payload,"reopen-breakdown")} /></Modal>}
-    {requestUpdate && <ManagerRequestUpdate update={requestUpdate} request={requestRows.find((row) => row.ref === requestUpdate.request.ref) || requestUpdate.request} equipmentRecords={equipmentRecords} linkedRequests={requestRows} onChange={setRequestUpdate} onUpdateRequest={onUpdateRequest} onAddDailyRemark={onAddDailyRemark} />}
+    {requestUpdate && <ManagerRequestUpdate update={requestUpdate} request={requestRows.find((row) => row.ref === requestUpdate.request.ref) || requestUpdate.request} equipmentRecords={requestFleetRecords} linkedRequests={requestRows} onChange={setRequestUpdate} onUpdateRequest={onUpdateRequest} onAddDailyRemark={onAddDailyRemark} />}
     {productionFirstTrip && <ProductionFirstTripForm request={requestRows.find((row) => row.ref === productionFirstTrip.ref) || productionFirstTrip} close={() => setProductionFirstTrip(null)} onSave={saveManagerProductionFirstTrip} />}
     {managerDataReady && !managerReconnecting && idleConfirmation && <ManagerIdleConfirmation request={idleConfirmation.request} action={idleConfirmation.action} close={() => setIdleConfirmation(null)} onConfirm={idleConfirmation.action === "approve" ? onApproveIdeal : onCancelIdeal} TimelineButton={TimelineButton} />}
   </section>;
@@ -2967,7 +2969,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
   const listAction = (key, label) => dashboardListTrigger(openSiteScopedDrilldown, key, label, equipmentLoaded);
   const trendPointAction = (key, label) => dashboardListTrigger(openSiteScopedDrilldown, key, label, equipmentLoaded, "button", { selector: "i, b, small", backgroundKey: "trend:all" });
   const cardAction = (key, label) => dashboardListTrigger(openSiteScopedDrilldown, key, `${label}. Open full list`, equipmentLoaded, "group");
-  if (hourlyBreakdownVisible) return <HourlyBreakdownView ActionsTable={ActionsTable} requests={requestsWithDoorNumbers(scopedBreakdowns,scopedEquipment)} sites={availableRegions.flatMap(region => region.sites).filter(site => !restrictToScope || normalizedAllowedSites?.some(allowed => recordBelongsToSite({site: allowed}, site)))} onBack={() => setHourlyBreakdownVisible(false)} />;
+  if (hourlyBreakdownVisible) return <HourlyBreakdownView ActionsTable={ActionsTable} requests={requestsWithDoorNumbers(scopedBreakdowns,[...scopedEquipment, ...lmvFleet.records])} sites={availableRegions.flatMap(region => region.sites).filter(site => !restrictToScope || normalizedAllowedSites?.some(allowed => recordBelongsToSite({site: allowed}, site)))} onBack={() => setHourlyBreakdownVisible(false)} />;
   // Each section's export table: its Export menu offers it, and the whole dashboard's Excel workbook has a sheet
   // per section (both Tracking Vehicle Throughput tabs) after the KPI sheet. Tables are built only when asked for.
   const openFleetChartList = (key) => {
@@ -8032,6 +8034,8 @@ function ReportsPage(props) {
 function StandardReportsPage({ requests = [], activeReportCategory = "general", setActiveReportCategory = () => {}, permissions = {}, session = {} }) {
   const [reportMasterData,setReportMasterData] = useState({equipmentRecords:[],transferRecords:[],shiftRecords:[],loading:true,error:""});
   const {equipmentRecords,transferRecords,shiftRecords} = reportMasterData;
+  const {records:lmvRequestRecords = []} = useLmvFleet(session?.token || authToken);
+  const requestFleetRecords = useMemo(() => [...equipmentRecords, ...lmvRequestRecords], [equipmentRecords, lmvRequestRecords]);
   useEffect(() => {
     const controller = new AbortController();
     setReportMasterData(previous => ({...previous,loading:true}));
@@ -8091,13 +8095,13 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
       if (!records.has(reference)) records.set(reference, record);
       else if (records.get(reference) !== record) records.set(reference, null);
     };
-    equipmentRecords.forEach((record) => {
+    requestFleetRecords.forEach((record) => {
       [record.manufacturerSerialNo, record.chassisNo, record.door, equipmentDoorNumber(record), record.reg, record.equipmentName]
         .forEach((value) => addReference(value, record));
     });
     return records;
-  }, [equipmentRecords]);
-  const reportRequests = useMemo(() => requestsWithDoorNumbers(requests, equipmentRecords).map((request) => {
+  }, [requestFleetRecords]);
+  const reportRequests = useMemo(() => requestsWithDoorNumbers(requests, requestFleetRecords).map((request) => {
     const equipment = [request.chassis, request.door, request.reg, request.equipment]
       .map((value) => equipmentByReference.get(String(value || "").trim().toLowerCase()))
       .find(Boolean);
@@ -8111,7 +8115,7 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
       equipmentGroup: normalizeEquipmentGroup(request.equipmentGroup) || equipmentGroupValue(equipment || {}),
       reportSite: displaySiteName(request.site || equipment?.currentLocation || equipment?.location),
     };
-  }), [requests, equipmentRecords, equipmentByReference]);
+  }), [requests, requestFleetRecords, equipmentByReference]);
   const reportShiftOptions = useMemo(() => shiftFilterOptions(shiftRecords), [shiftRecords]);
   useEffect(() => {
     if (selectedReportShift === ALL_SHIFTS_KEY || reportShiftOptions.some((option) => option.key === selectedReportShift)) return;
@@ -9794,12 +9798,14 @@ const OriginalBreakdown = Breakdown;
 Breakdown = function BreakdownWithMasterEntry({ requests = [] }) {
   const [manualRecords, onAdd, loaded, , , onDeleteAll, loadError, retryLoad] = useMasterRecords("Breakdown master");
   const [equipmentRecords, , equipmentLoaded, , , , equipmentLoadError, retryEquipmentLoad] = useMasterRecords("Equipment master");
+  const {records:lmvRequestRecords = []} = useLmvFleet(authToken);
+  const requestFleetRecords = useMemo(() => [...equipmentRecords, ...lmvRequestRecords], [equipmentRecords, lmvRequestRecords]);
   const [statusFilter, setStatusFilter] = useState("all");
   const statusTabRefs = useRef([]);
   // The table builds a row for every request it is given, so this screen opens on open requests
   // and the last few days (breakdown-master-window.mjs). The header's Export keeps every record.
   const [showAllRows, setShowAllRows] = useState(false);
-  const allRows = useMemo(() => [...(requests || []), ...(manualRecords || [])].map((request) => requestWithEquipmentMasterDetails(request, equipmentRecords)), [requests, manualRecords, equipmentRecords]);
+  const allRows = useMemo(() => [...(requests || []), ...(manualRecords || [])].map((request) => requestWithEquipmentMasterDetails(request, requestFleetRecords)), [requests, manualRecords, requestFleetRecords]);
   const recentRows = useMemo(() => recentBreakdownRows(allRows, {today: localDateKey(new Date())}).rows, [allRows]);
   if ((loadError && !loaded) || (equipmentLoadError && !equipmentLoaded)) return <MasterLoadError name="Breakdown master" error={loadError || equipmentLoadError} retry={() => { retryLoad(); retryEquipmentLoad(); }} />;
   if (!loaded || !equipmentLoaded) return <MasterLoader name="Breakdown master" />;
