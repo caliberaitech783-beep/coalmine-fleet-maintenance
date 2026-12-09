@@ -6894,24 +6894,24 @@ app.get('/api/reports/bd-ageing',requireSession,bdAgeingReportHandler({
 app.post('/api/dashboard/request-remarks',requireSession,async(req,res,next)=>{
   try{
     const client=req.dashboardReadPool||pool;
-    const operationalRole=req.session.role==='normal'&&['Production User','Maintenance User','MIS User'].includes(req.session.assignedRole);
-    const generalDashboard=req.session.assignedRole==='General User'&&req.session.permissions?.viewDashboardRequests===true;
-    if(req.session.role!=='super'&&!operationalRole&&!generalDashboard&&req.session.permissions?.readRequests!==true)
-      return res.status(403).json({error:'Your assigned role is not authorized to view maintenance requests.'});
+    // This endpoint serves an already-authorized dashboard drilldown, not a request workspace.
+    // Rebuild live dashboard authority so every role that can see Breakdown can also see the
+    // update history for the same site-scoped rows, including unified General/HR sessions.
+    const authorization=await currentDashboardAuthorization(req.session,client);
+    if(!authorization)return res.status(401).json({error:'This user account no longer exists. Please sign in again.'});
+    if(!canReadDashboardEquipment(authorization.session))
+      return res.status(403).json({error:'Your assigned role is not authorized to view dashboard fleet data.'});
+    const scope=dashboardEquipmentScope(authorization.session,authorization.user);
+    if(!dashboardEquipmentScopeIsUsable(scope))
+      return res.status(409).json({error:'No dashboard site or region is assigned to this account. Contact an administrator.'});
     const refs=[...new Set((Array.isArray(req.body?.references)?req.body.references:[]).map(value=>String(value||'').trim()).filter(Boolean))].slice(0,1000);
     if(!refs.length)return res.json({});
     const {rows}=await client.query(`SELECT reference AS ref,site,requester_login AS "requesterLogin",delayed_reason AS "delayedReason"
       FROM maintenance_requests WHERE archived_at IS NULL AND reference=ANY($1::text[])`,[refs]);
-    let scopedSite=null,scopedManagerSites=null;
-    if(req.session.role==='normal')scopedSite=userSiteScope(await currentUserRecord(req.session,client));
-    if(req.session.role==='super'&&req.session.permissions?.adminLevel==='Manager'){
-      const manager=await currentUserRecord(req.session,client);
-      scopedManagerSites=managerReportScope({...manager,site:assignedUserSiteName(manager)}).sites;
-    }
-    const siteVisibleRows=scopedManagerSites!==null
-      ? rows.filter(row=>reportScopeIncludesSite({sites:scopedManagerSites},row.site))
-      : scopedSite===null?rows:scopedSite?rows.filter(row=>reportScopeIncludesSite(scopedSite,row.site)):[];
-    const visibleRows=requestsVisibleToSession(siteVisibleRows,req.session);
+    const siteVisibleRows=scope.restrictToScope
+      ? rows.filter(row=>reportScopeIncludesSite({sites:scope.allowedSites},row.site))
+      : rows;
+    const visibleRows=requestsVisibleToSession(siteVisibleRows,authorization.session);
     const withRemarks=await attachDailyRemarks(visibleRows,client);
     res.set('Cache-Control','private, no-store');
     res.json(Object.fromEntries(withRemarks.map(row=>[row.ref,row.dailyRemarks||[]])));
