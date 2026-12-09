@@ -128,7 +128,7 @@ for (const role of ["Production User", "Maintenance User", "MIS User"]) test(`${
 for (const role of ["Production User", "Maintenance User"]) test(`${role}: opening and reopening Create request refreshes both masters without a page reload`, () => {
   const refreshed = [];
   const MaintenanceForm = () => null;
-  const masters = {"Equipment master": [], "Repair type master": []};
+  const masters = {"Equipment master": [], "LMV master": [], "Repair type master": []};
   const app = harness("Normal", {MaintenanceForm, useMasterRecords: name => [masters[name], null, true, null, null, null, "", () => {
     refreshed.push(name);
     masters[name] = name === "Equipment master" ? equipment : [{repairType: "Breakdown"}];
