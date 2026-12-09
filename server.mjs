@@ -6728,10 +6728,21 @@ async function attachDailyRemarks(rows,client=pool){
 
 async function prepareDashboardRequests(rows,client=pool){
   if(!rows.length)return rows;
-  // Daily update history is fetched only when a dashboard drilldown is opened.
-  const {rows:equipmentRows}=await client.query(`SELECT record_data FROM master_records WHERE master_name='Equipment master'`);
+  // Current Breakdown / OEM BD / BD Balance rows must carry their updates in the
+  // primary dashboard feed. This avoids a second request leaving the visible column
+  // blank after a session refresh, while closed history remains lazily loaded.
+  const activeRefs=rows.filter(row=>String(row.status||'').trim().toLowerCase()!=='closed'||row.vehicleIdle===true)
+    .map(row=>String(row.ref||'').trim()).filter(Boolean);
+  const [{rows:equipmentRows},{rows:remarks}]=await Promise.all([
+    client.query(`SELECT record_data FROM master_records WHERE master_name='Equipment master'`),
+    activeRefs.length?client.query(`SELECT request_reference AS "requestReference",remark,delay_reason AS "delayReason",delayed_reason AS "delayedReason",
+      author_login AS "authorLogin",author_name AS "authorName",to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI') AS "createdAt"
+      FROM maintenance_daily_remarks WHERE request_reference=ANY($1::text[]) ORDER BY created_at DESC`,[activeRefs]):Promise.resolve({rows:[]}),
+  ]);
+  const grouped=new Map();
+  for(const remark of remarks){const list=grouped.get(remark.requestReference)||[];list.push(remark);grouped.set(remark.requestReference,list)}
   return requestsWithDoorNumbers(rows,equipmentRows.map(row=>row.record_data)).map((row)=>({
-    ...row,delayedReason:approvedDelayedReason(row.delayedReason),dailyRemarks:[],
+    ...row,delayedReason:approvedDelayedReason(row.delayedReason),dailyRemarks:grouped.get(row.ref)||[],
   }));
 }
 
