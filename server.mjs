@@ -6714,7 +6714,7 @@ async function attachDailyRemarks(rows,client=pool){
   const refs=rows.map((row)=>row.ref);
   // These independent reads can overlap; neither changes the request reference.
   const [{rows:equipmentRows},{rows:remarks}]=await Promise.all([
-    client.query(`SELECT record_data FROM master_records WHERE master_name='Equipment master'`),
+    client.query(`SELECT record_data FROM master_records WHERE master_name IN ('Equipment master','LMV master')`),
     client.query(`SELECT request_reference AS "requestReference",remark,delay_reason AS "delayReason",delayed_reason AS "delayedReason",
     author_login AS "authorLogin",author_name AS "authorName",to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI') AS "createdAt"
     FROM maintenance_daily_remarks WHERE request_reference=ANY($1::text[]) ORDER BY created_at DESC`,[refs]),

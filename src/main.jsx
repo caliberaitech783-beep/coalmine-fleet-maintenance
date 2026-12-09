@@ -12023,6 +12023,8 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
     else if(showTicketsMenu)setTab("tickets");
   },[responsiveMobile,showRequestsMenu,showTicketsMenu,visibleRequestMenus?.join("|"),mobileRole]);
   const [equipmentRecords, , equipmentLoaded, , , , , refreshEquipmentRecords] = useMasterRecords("Equipment master", canCreate ? vehicles : []);
+  const [lmvRequestRecords] = useMasterRecords("LMV master");
+  const requestFleetRecords = useMemo(() => [...equipmentRecords, ...lmvRequestRecords], [equipmentRecords, lmvRequestRecords]);
   const needsRequestFormMasters=show||Boolean(editing)||Boolean(closing)||Boolean(remarking);
   const [repairTypeRecords, , repairTypesLoaded, , , , , refreshRepairTypes] = useMasterRecords("Repair type master",[],{enabled:needsRequestFormMasters});
   const [assignedLocation, setAssignedLocation] = useState(String(session?.location || "").trim());
@@ -12125,7 +12127,7 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
   const misWorkspaceRequests=useMemo(()=>requestsVisibleToMisWorkspace(requests,isMis),[requests,isMis]);
   const misDashboardRequests=useMemo(()=>requestsVisibleToMisWorkspace(dashboardRequests,isMis),[dashboardRequests,isMis]);
   const siteRequests=useMemo(()=>!embedded&&isMaintenance?recordsForSite(requests,assignedLocation):misWorkspaceRequests,[embedded,isMaintenance,requests,assignedLocation,misWorkspaceRequests]);
-  const requestRows=useMemo(()=>siteRequests.map((request)=>requestWithEquipmentMasterDetails(request,equipmentRecords)),[siteRequests,equipmentRecords]);
+  const requestRows=useMemo(()=>siteRequests.map((request)=>requestWithEquipmentMasterDetails(request,requestFleetRecords)),[siteRequests,requestFleetRecords]);
   const activeRequests=useMemo(()=>requestRows.filter((row)=>String(row.status||"").trim().toLowerCase()!=="closed"),[requestRows]);
   const closedRequests=useMemo(()=>requestRows.filter((row)=>String(row.status||"").trim().toLowerCase()==="closed"),[requestRows]);
   const visibleRows=useMemo(()=>isMis ? requestRows.filter(visibleInMisRequests) : activeRequests,[isMis,requestRows,activeRequests]);
@@ -12134,8 +12136,8 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
   // First-trip work belongs to the site team, not only the request creator.
   // The dedicated feed is authorized by the API for the user's assigned sites.
   const productionFirstTripSourceRows=useMemo(()=>needsDedicatedDashboardFeed
-    ? (dashboardRequestsReady ? recordsForSite(dashboardRequests,assignedLocation).map((row)=>requestWithEquipmentMasterDetails(row,equipmentRecords)) : [])
-    : requestRows,[needsDedicatedDashboardFeed,dashboardRequestsReady,dashboardRequests,assignedLocation,equipmentRecords,requestRows]);
+    ? (dashboardRequestsReady ? recordsForSite(dashboardRequests,assignedLocation).map((row)=>requestWithEquipmentMasterDetails(row,requestFleetRecords)) : [])
+    : requestRows,[needsDedicatedDashboardFeed,dashboardRequestsReady,dashboardRequests,assignedLocation,requestFleetRecords,requestRows]);
   const productionFirstTripRows=useMemo(()=>productionFirstTripSourceRows.filter(isProductionFirstTripPending),[productionFirstTripSourceRows]);
   const productionFirstTripReportRows=useMemo(()=>productionFirstTripSourceRows.filter((row)=>String(row.status||"").trim().toLowerCase()==="closed"&&String(row.productionFirstTripAt||row.firstTripAt||"").trim()),[productionFirstTripSourceRows]);
   const createLockedByFirstTrip=isProductionManager&&productionFirstTripRows.length>0;
