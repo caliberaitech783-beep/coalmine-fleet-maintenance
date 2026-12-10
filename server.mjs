@@ -6653,11 +6653,9 @@ const requestProjection=`archived_at AS "archivedAt", linked_request_references 
   closing_meter_file_name AS "closingMeterFileName"`;
 
 // Lifecycle drilldowns display completion work, so retain the saved description.
-// Keep meter-reading maps on workflow reads to limit dashboard refresh payloads.
+// BD Balance and lifecycle drilldowns also need both saved meter-reading maps.
 const dashboardRequestProjection=requestProjection
-  .replace(/\(SELECT (.+?) FROM production_first_trip_acceptances pfta WHERE pfta\.request_reference=maintenance_requests\.reference\)/g,'$1')
-  .replace('opening_meter_readings AS "openingMeterReadings"','\'{}\'::jsonb AS "openingMeterReadings"')
-  .replace('closing_meter_readings AS "closingMeterReadings"','\'{}\'::jsonb AS "closingMeterReadings"');
+  .replace(/\(SELECT (.+?) FROM production_first_trip_acceptances pfta WHERE pfta\.request_reference=maintenance_requests\.reference\)/g,'$1');
 
 const infoPulseProjection=`archived_at AS "archivedAt",reference AS ref,equipment_name AS equipment,equipment_group AS "equipmentGroup",door_number AS door,
   (SELECT to_char(pfta.production_first_trip_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') FROM production_first_trip_acceptances pfta WHERE pfta.request_reference=maintenance_requests.reference) AS "productionFirstTripAt",

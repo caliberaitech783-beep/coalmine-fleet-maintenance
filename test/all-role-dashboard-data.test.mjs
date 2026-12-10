@@ -21,7 +21,7 @@ test("only production starts a second site-wide dashboard feed", () => {
   assert.match(client, /<Dashboard requests=\{misDashboardRequests\}/);
   assert.match(server, /const dashboardScope=req\.query\.scope==='dashboard'/);
   assert.match(server, /const projection=dashboardScope\?dashboardRequestProjection:requestProjection/);
-  assert.match(server, /dashboardRequestProjection=requestProjection[\s\S]*opening_meter_readings AS "openingMeterReadings"/);
+  assert.match(server, /dashboardRequestProjection=requestProjection/);
   assert.match(server, /assignedRole==='Production User'&&!dashboardScope/);
   assert.match(client, /createDashboardRequestLoader\(\{onState:setDashboardRequestState\}\)/);
   assert.match(client, /requests=\{dashboardRequestState\.records\}/);
