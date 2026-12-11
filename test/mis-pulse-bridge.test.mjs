@@ -87,3 +87,13 @@ test('Pulse-II vehicle transfers need Pulse Master Sync, pass the channel login 
  assert.deepEqual(seen,[['VT-1','pulse-sync']]);
  assert.equal(done.req.audit.eventType,'Vehicle transfer','the bridge write is audited, unlike its reads');
 });
+
+test('transfer history bridge keeps menu gate and delegates native transfer visibility',async()=>{
+ let route;let allowed=[];let reads=0;const profile={login:'reader',permissions:{get misDesktopAccess(){return allowed;}}};
+ const app={post:(path,fn)=>{route=fn}};
+ const identity={handlers:{'/api/integrations/mis/validate':async(req,res)=>res.json({profile})}};
+ installMisPulseBridge(app,{identity,readTransfers:async p=>{assert.equal(p,profile);reads++;return [{transferNo:'VT-1'}];}});
+ const call=async()=>{let value;const res={code:200,set(){return this},status(code){this.code=code;return this},json(data){value=data;return this}};await route({body:{grant:'synthetic',action:'transfer-history'}},res,e=>{throw e});return {status:res.code,value};};
+ assert.equal((await call()).status,403);assert.equal(reads,0);
+ allowed=['Pulse Master Sync'];assert.deepEqual((await call()).value,[{transferNo:'VT-1'}]);assert.equal(reads,1);
+});

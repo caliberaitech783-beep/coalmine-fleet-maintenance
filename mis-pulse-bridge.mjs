@@ -1,5 +1,5 @@
 const menus=profile=>[...(profile.permissions?.misDesktopAccess||[]),...(profile.permissions?.misMobileAccess||[])];
-export function installMisPulseBridge(app,{identity,readRequests,readAllRequests=null,readMasters,readFleet,verifyRequest,equipmentChanges=null,vehicleTransfers=null}){
+export function installMisPulseBridge(app,{identity,readRequests,readAllRequests=null,readMasters,readTransfers=null,readFleet,verifyRequest,equipmentChanges=null,vehicleTransfers=null}){
  app.post('/api/integrations/mis/pulse',async(req,res,next)=>{
   res.set('Cache-Control','no-store');req.audit=false;
   try{
@@ -31,6 +31,7 @@ export function installMisPulseBridge(app,{identity,readRequests,readAllRequests
     vehicleTransfers.audit?.(req,profile,result);
     return res.json(result);
    }
+   if(action==='transfer-history'&&readTransfers&&allowed.includes('Pulse Master Sync'))return res.json(await readTransfers(profile));
    if(action==='masters'&&allowed.includes('Pulse Master Sync'))return res.json(await readMasters(profile));
    if(action==='requests'&&(tripAccess||allowed.includes('Pulse Master Sync')))return res.json(await readRequests(profile));
    // Pulse-II keeps its own copy of the whole breakdown list (read once a minute) so BD hours on
