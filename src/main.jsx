@@ -12762,7 +12762,7 @@ function App() {
   ) : backupAdminPages.has(renderedActive) ? (
     <BackupAdministration section={renderedActive} session={session} onNavigate={selectMenu} />
   ) : renderedActive === "Vehicle transfers" ? (
-    <VehicleTransferWorkflow session={session} Dialog={Modal} />
+    <VehicleTransferWorkflow session={session} Dialog={Modal} ExportMenu={ExportMenu} />
   ) : renderedActive === "Equipment master" ? (
     <EquipmentMasterPage initialFilter={renderedEquipmentFilter} initialLocation={renderedEquipmentLocation} initialCategory={renderedEquipmentCategory} allowedLocations={renderedEquipmentLocations} statusRequests={requests} />
   ) : renderedActive === "Breakdown master" ? (

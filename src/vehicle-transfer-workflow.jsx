@@ -98,7 +98,7 @@ function TransferForm({Dialog, equipment, sites, token, onClose, onSaved}) {
   </Dialog>;
 }
 
-export default function VehicleTransferWorkflow({session, Dialog, embedded = false}) {
+export default function VehicleTransferWorkflow({session, Dialog, ExportMenu, embedded = false}) {
   const [state, setState] = useState({records: [], equipment: [], sites: [], capabilities: {}, loading: true, error: ''});
   const [query, setQuery] = useState('');
   const [activeView, setActiveView] = useNavigationState("vehicleTransfer.view", VEHICLE_TRANSFER_VIEW.ALL);
@@ -156,8 +156,34 @@ export default function VehicleTransferWorkflow({session, Dialog, embedded = fal
   }, {total: 0, source: 0, mis: 0, destination: 0, completed: 0});
   const releaseCount = vehicleTransferViewRecords(state.records, VEHICLE_TRANSFER_VIEW.RELEASE).length;
   const acceptCount = vehicleTransferViewRecords(state.records, VEHICLE_TRANSFER_VIEW.ACCEPT).length;
+  const exportColumns = useMemo(() => [
+    ['transferNo', 'Transfer number', (record) => record.transferNo || `Transfer ${record.id}`],
+    ['transferDate', 'Transfer date', (record) => formatDisplayDate(record.transferDate)],
+    ['door', 'Door no.', (record) => record.door || 'Not recorded'],
+    ['equipment', 'Vehicle / equipment', (record) => record.equipment || 'Not recorded'],
+    ['modelNo', 'Model', (record) => record.modelNo || record.model || 'Not recorded'],
+    ['chassisNo', 'Chassis no.', (record) => record.chassisNo || 'Not recorded'],
+    ['source', 'From location', (record) => record.source || 'Not recorded'],
+    ['destination', 'To location', (record) => record.destination || 'Not recorded'],
+    ['status', 'Status', (record) => vehicleTransferStatus(record)],
+    ['submittedBy', 'Submitted by', (record) => record.submittedBy || 'Imported record'],
+    ['submittedAt', 'Submitted at', (record) => formatDisplayDateTime(record.submittedAt)],
+    ['sourceApprovedBy', 'Source PM approved by', (record) => record.sourceApprovedBy || 'Pending'],
+    ['sourceApprovedAt', 'Source PM approved at', (record) => formatDisplayDateTime(record.sourceApprovedAt)],
+    ['destinationMisVerifiedBy', 'Destination MIS verified by', (record) => record.destinationMisVerifiedBy || 'Pending'],
+    ['destinationMisVerifiedAt', 'Destination MIS verified at', (record) => formatDisplayDateTime(record.destinationMisVerifiedAt)],
+    ['destinationAcceptedBy', 'Destination PM accepted by', (record) => record.destinationAcceptedBy || 'Pending'],
+    ['destinationAcceptedAt', 'Destination PM accepted at', (record) => formatDisplayDateTime(record.destinationAcceptedAt)],
+    ['vehicleMasterUpdatedAt', 'Vehicle Master updated at', (record) => formatDisplayDateTime(record.vehicleMasterUpdatedAt)],
+    ['driver', 'Driver', (record) => record.driver || 'Not recorded'],
+    ['dieselQty', 'Diesel quantity', (record) => record.dieselQty || 'Not recorded'],
+    ['kmr', 'KMR', (record) => record.kmr || 'Not recorded'],
+    ['hmr', 'HMR', (record) => record.hmr || 'Not recorded'],
+    ['remarks', 'Transfer remarks', (record) => record.remarks || ''],
+  ].map(([key, label, value]) => ({key, label, value})), []);
+  const exportTitle = `Vehicle Transfers · ${activeView}`;
   return <section className={`vehicle-transfer-workflow${embedded ? ' embedded' : ''}`}>
-    <header className="vehicle-transfer-heading"><div><span>CONTROLLED VEHICLE MOVEMENT</span><h1>Vehicle transfers</h1><p>MIS submission, source PM approval, destination MIS verification, PM acceptance, and Vehicle Master update in one register.</p></div><div><button type="button" className="secondary" onClick={load} disabled={state.loading}><RefreshCw /> Refresh</button>{state.capabilities.canSubmit && <button type="button" className="primary" onClick={() => setShowForm(true)}><Plus /> New transfer</button>}</div></header>
+    <header className="vehicle-transfer-heading"><div><span>CONTROLLED VEHICLE MOVEMENT</span><h1>Vehicle transfers</h1><p>MIS submission, source PM approval, destination MIS verification, PM acceptance, and Vehicle Master update in one register.</p></div><div>{ExportMenu && <ExportMenu title={exportTitle} columns={exportColumns} rows={records} label="Export" smartPrintItem={false} />}<button type="button" className="secondary" onClick={load} disabled={state.loading}><RefreshCw /> Refresh</button>{state.capabilities.canSubmit && <button type="button" className="primary" onClick={() => setShowForm(true)}><Plus /> New transfer</button>}</div></header>
     <div className="vehicle-transfer-kpis">
       <article><ArrowRightLeft /><span>Total transfers</span><b>{counts.total}</b></article>
       <article className="source"><Clock /><span>Source approval pending</span><b>{counts.source}</b></article>

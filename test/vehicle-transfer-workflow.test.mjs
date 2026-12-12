@@ -96,6 +96,8 @@ test('server and interface wire submission, both PM actions, audit, notification
   assert.match(client,/PM vehicle transfer work queues/);
   assert.match(client,/Release Vehicle/);
   assert.match(client,/Accept Vehicle/);
+  assert.match(client,/ExportMenu title=\{exportTitle\} columns=\{exportColumns\} rows=\{records\} label="Export" smartPrintItem=\{false\}/);
+  assert.match(client,/Vehicle Master updated at/);
   assert.match(client,/SearchableSelect/);
   assert.match(client,/Search door, registration, make, model, chassis, or site/);
   assert.match(client,/Release vehicle/);
@@ -107,6 +109,8 @@ test('server and interface wire submission, both PM actions, audit, notification
   assert.match(styles,/\.vehicle-transfer-form :is\(input,select,textarea\)\{display:block;width:100%/);
   assert.match(styles,/\.vehicle-transfer-form \.full\{grid-column:1\/-1\}/);
   assert.match(styles,/@media\(max-width:700px\)[\s\S]*\.vehicle-transfer-form \.formgrid\{grid-template-columns:minmax\(0,1fr\)/);
+  const main=readFileSync(new URL('../src/main.jsx',import.meta.url),'utf8');
+  assert.match(main,/<VehicleTransferWorkflow session=\{session\} Dialog=\{Modal\} ExportMenu=\{ExportMenu\} \/>/);
 });
 
 test('MIS navigation places Vehicle Transfer directly after Tickets',()=>{
