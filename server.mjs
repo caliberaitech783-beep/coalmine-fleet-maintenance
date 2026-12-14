@@ -30,6 +30,7 @@ import {registerMisSharedSignIn,pulseSsoSessionCookie} from './mis-shared-signin
 import {registerDieselSharedSignIn} from './diesel-shared-signin.mjs';
 import {createDieselEmployeeReader} from './diesel-employee-link.mjs';
 import {DIESEL_FEED_MASTERS,createErpDriverReader,dieselMasterFeed} from './diesel-master-feed.mjs';
+import {DIESEL_BLOCKING_STATUSES,dieselBreakdownFeed,dieselBreakdownQuery} from './diesel-breakdown-feed.mjs';
 import {accountLedgerQueries} from './iboss-account-ledger.mjs';
 import {bdmsChatAnswer,bdmsChatCanRead,bdmsChatFlow,bdmsChatQueryAllowed,bdmsChatIntent} from './telegram-bdms-chatbot.mjs';
 import {bdmsChatConversation} from './telegram-bdms-conversation.mjs';
@@ -1700,6 +1701,8 @@ const dieselSharedSignIn=registerDieselSharedSignIn(app,{
   secret:process.env.DIESEL_SSO_CLIENT_SECRET,
   enabled:process.env.DIESEL_SSO_ENABLED,
   dieselOrigin:process.env.DIESEL_PUBLIC_ORIGIN,
+  // Open breakdowns for Diesel's Vehicle Fuel Issue; Diesel keeps its own one-minute copy.
+  readBreakdowns:async()=>dieselBreakdownFeed((await pool.query(dieselBreakdownQuery,[DIESEL_BLOCKING_STATUSES])).rows),
   // Read once a minute at most, however many Diesel users open Master Data.
   readMasters:async()=>{const [rows,erpDrivers,erpDgSets,erpCompanies]=await Promise.all([dieselMasterFeedCache.read(async()=>(await pool.query('SELECT id,master_name,record_data FROM master_records WHERE master_name=ANY($1::text[]) ORDER BY created_at ASC,id ASC',[DIESEL_FEED_MASTERS])).rows),dieselErpDrivers(),dieselErpDgSets(),dieselErpCompanies()]);return {masters:dieselMasterFeed(rows,erpDrivers,erpDgSets,erpCompanies),erpDrivers:Boolean(erpDrivers)};},
 });
