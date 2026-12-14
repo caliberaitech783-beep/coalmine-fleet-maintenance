@@ -7,7 +7,7 @@ const bearer = request => String(request.headers.authorization || '').replace(/^
 const cookie = (request, name) => String(request.headers.cookie || '').split(';')
   .map(entry => entry.trim()).find(entry => entry.startsWith(name + '='))?.slice(name.length + 1) || '';
 
-export function registerDieselSharedSignIn(app, { pool, requireSession, readSession, checkLocation, secret, enabled, dieselOrigin, readMasters, readEmployee, onSignOut }) {
+export function registerDieselSharedSignIn(app, { pool, requireSession, readSession, checkLocation, secret, enabled, dieselOrigin, readMasters, readBreakdowns, readEmployee, onSignOut }) {
   let callback;
   if (proof(secret) && enabled === '1') {
     const origin = new URL(dieselOrigin || 'https://pulse-lll.cmll.in');
@@ -108,6 +108,13 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
     // erpDrivers is false when the ERP driver list could not be read and the Driver master holds directory drivers only.
     const { masters, erpDrivers } = await readMasters();
     response.json({ masters, erpDrivers });
+  }));
+  // Vehicles under breakdown now, for Diesel's Vehicle Fuel Issue: fuel is not issued to a vehicle whose breakdown is
+  // open (Open, In progress, Awaiting parts) until BDMS releases it. Server to server, with the shared secret only;
+  // only the door / registration number, the request reference, its status, site and start time leave Pulse.
+  app.post('/api/diesel-sso/breakdowns', serverRoute(async (request, response) => {
+    if (!readBreakdowns) return response.sendStatus(404);
+    response.json({ breakdowns: await readBreakdowns() });
   }));
   app.post('/api/diesel-sso/revoke', serverRoute(async (request, response) => {
     const { grant } = request.body || {};
