@@ -28,9 +28,9 @@ test('the lower-row Breakdown legend opens the LMV breakdown list by click or ke
 test('LMV route and one-time demo seed are wired into the application',()=>{
   const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
   assert.match(server,/await seedLmvDemoRecords\(client\)/);
-  // The shared feed cache and the revision/ETag helpers are what keep a burst of dashboard
-  // polls down to one fleet read, so the wiring that supplies them is pinned here too.
-  assert.match(server,/registerLmvFleet\(app,\{pool,requireSession,currentDashboardAuthorization,currentDataRevisions,privateVersionEtag,sendPrivateNotModified,feedCache:requestFeedCache\}\)/);
+  // The background snapshot on the fleet lane and the revision/ETag helpers are what keep a burst
+  // of dashboard polls down to one fleet read, so the wiring that supplies them is pinned here too.
+  assert.match(server,/const lmvFleetSnapshot=registerLmvFleet\(app,\{pool,requireSession,currentDashboardAuthorization,currentDataRevisions,privateVersionEtag,sendPrivateNotModified,snapshotPool:fleetReadPool,lane:fleetSnapshotLane\}\)/);
 });
 
 test('LMV header Breakdown adds displayed non-OEM balance and OEM without changing report counts',async()=>{
@@ -126,12 +126,12 @@ test('each LMV mode reconciles and percentages use physical LMVs rather than cas
 function setupApi({authorization,records=lmvDemoRecords(),requests=[],dedicated=false}) {
   let handler;const queries=[];
   const client={async query(sql){queries.push(sql);return {rows:sql.includes('FROM master_records')?records.map((record,index)=>({id:index+1,record_data:record})):requests};}};
-  registerLmvFleet({get(_path,_auth,callback){handler=callback;}},{requireSession(){},currentDashboardAuthorization:async(_session,readClient)=>{assert.equal(readClient,client);return authorization;},pool:dedicated?{query(){assert.fail('LMV must not queue on the saturated shared pool');}}:client});
+  registerLmvFleet({get(_path,_auth,callback){handler=callback;}},{requireSession(){},currentDashboardAuthorization:async(_session,readClient)=>{assert.equal(readClient,client);return authorization;},pool:dedicated?{query(){assert.fail('LMV must not queue on the saturated shared pool');}}:client,snapshotPool:client});
   const res={code:200,set(){},vary(){},status(code){this.code=code;return this;},json(data){this.data=data;return this;}};
   return {queries,res,async run(){await handler({session:{},...(dedicated?{dashboardReadPool:client}:{})},res,error=>{throw error;});return res;}};
 }
 
-test('LMV authorization and all fleet reads use the protected dashboard pool',async()=>{
+test('LMV authorization and all fleet reads use the protected fleet lane',async()=>{
   const api=setupApi({authorization:{session:{role:'normal',assignedRole:'MIS User'},user:{site:'Majri OC'}},dedicated:true});
   assert.equal((await api.run()).code,200);
   assert.equal(api.queries.length,3);
@@ -174,7 +174,7 @@ test('Total Fleet exports include separate LMV counts and a combined fleet colum
 function setupSharedApi({records=lmvDemoRecords(),requests=[]}={}) {
   let handler;const queries=[];const state={revision:'r1'};
   const client={async query(sql){queries.push(sql);return {rows:sql.includes('FROM master_records')?records.map((record,index)=>({id:index+1,record_data:record})):requests};}};
-  registerLmvFleet({get(_path,_auth,callback){handler=callback;}},{
+  const fleet=registerLmvFleet({get(_path,_auth,callback){handler=callback;}},{
     pool:client,requireSession(){},
     currentDashboardAuthorization:async(session,readClient)=>{assert.equal(readClient,client);return session.authorization;},
     currentDataRevisions:async()=>({'request-feed':state.revision,'master-data':state.revision}),
@@ -194,7 +194,7 @@ function setupSharedApi({records=lmvDemoRecords(),requests=[]}={}) {
     await handler(req,res,error=>{throw error;});
     return res;
   };
-  return {queries,call,state};
+  return {queries,call,state,fleet};
 }
 
 const misUser=site=>({session:{role:'normal',assignedRole:'MIS User'},user:{site}});
@@ -210,7 +210,10 @@ test('one LMV read answers every open dashboard until a write bumps its revision
   assert.deepEqual(second.data.records,first.data.records);
   api.state.revision='r2';
   assert.equal((await api.call(misUser('Majri OC'))).code,200);
-  assert.equal(api.queries.length,6,'a write that bumps the revision is read again on the next poll');
+  assert.equal(api.queries.length,3,'a poll is answered from memory and never waits for a rebuild');
+  await api.fleet.refresh();
+  assert.equal(api.queries.length,6,'the background check reads a moved revision again');
+  api.fleet.stop();
 });
 
 test('a shared LMV snapshot still limits every account to its own sites',async()=>{

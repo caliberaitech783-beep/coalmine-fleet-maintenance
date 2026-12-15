@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { watchVisibleMasterRefresh } from "../src/master-refresh.mjs";
 import { watchRequestRefresh, REQUEST_CHANGE_STORAGE_KEY } from "../src/request-refresh.mjs";
+import { createFleetRetry } from "../src/fleet-retry.mjs";
 import { readApiJson } from "../src/api-response.mjs";
 
 const source = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
@@ -48,6 +49,7 @@ function harness(hookName = "useMasterRecords") {
       clearTimeout(id) {timeouts.delete(id);}}, CustomEvent: class {},
     watchVisibleMasterRefresh: (refresh, environment) => watchVisibleMasterRefresh(refresh, {...environment, now: () => now}), readApiJson,
     watchRequestRefresh: (refresh, environment) => watchRequestRefresh(refresh, {...environment, now: () => now}),
+    createFleetRetry,
     fetch: (url, options) => new Promise((resolve, reject) => requests.push({
       url, options, reject,
       respond(data, ok = true, status = ok ? 200 : 503, responseHeaders = {}) {resolve({ok, status, headers: {get: name => responseHeaders[String(name).toLowerCase()] || null}, json: async () => data, text: async () => JSON.stringify(data)});},
@@ -141,11 +143,12 @@ for (const hookName of ["useMasterRecords", "useDashboardEquipment"]) test(`${ho
   if (hookName === "useMasterRecords") assert.equal(app.render()[2], true);
   else {
     assert.equal(app.render().loaded, true, "a failed refresh retains the last confirmed snapshot with a reconnecting error");
-    assert.equal(app.render().loadError, "Temporary network error");
+    assert.equal(app.render().loadError, "Temporary network error Retrying automatically…");
   }
   app.effects();
   app.unmount();
   assert.equal(app.timers.size, 0);
+  if (hookName === "useDashboardEquipment") assert.equal([...app.timeouts.values()].some(({duration}) => duration === 3_000), false, "closing the Dashboard cancels its pending retry");
   assert.equal(app.timeouts.size, 0);
   assert.equal([...app.listeners.values()].reduce((sum, set) => sum + set.size, 0), 0);
   app.focus(); app.visibility("visible"); app.tick(); app.render(); app.effects();
@@ -185,7 +188,7 @@ test("cross-tab closure refreshes a same-size fleet snapshot and failure recover
   app.tick(10_000);
   app.requests[2].reject(new Error("Temporary network error")); await settle();
   assert.equal(app.render().loaded, true);
-  assert.equal(app.render().loadError, "Temporary network error");
+  assert.equal(app.render().loadError, "Temporary network error Retrying automatically…");
   app.tick(10_000);
   app.requests[3].respond(fleetResponse(onroad, scope)); await settle();
   assert.equal(app.render().loaded, true);
@@ -221,7 +224,7 @@ test("fleet refresh retains its timestamp through errors and retries until succe
   assert.deepEqual(app.render().records, oldEquipment);
   app.render().retry(); app.render(); app.effects();
   assert.equal(app.render().loaded, true);
-  assert.equal(app.render().loadError, "Offline", "retry alone must not restore Live");
+  assert.equal(app.render().loadError, "Offline Retrying automatically…", "retry alone must not restore Live");
   app.requests[2].respond(fleetResponse(newEquipment, scope)); await settle();
   assert.equal(app.render().loadError, "");
   assert.ok(app.render().updatedAt >= checked);
@@ -247,7 +250,15 @@ test("initial fleet failure has no snapshot and is not fabricated as a zero flee
   app.requests[0].reject(new Error("Offline")); await settle();
   assert.equal(app.render().loaded, false);
   assert.equal(app.render().updatedAt, 0);
-  assert.equal(app.render().loadError, "Offline");
+  assert.equal(app.render().loadError, "Offline Retrying automatically…");
+  // The panel retries by itself; nobody has to press Retry or wait for the 30-second poll.
+  const retry = [...app.timeouts.values()].find(({duration}) => duration === 3_000);
+  assert.ok(retry, "a first retry is due three seconds after the failure");
+  retry.fn(); await settle();
+  assert.equal(app.requests.length, 2);
+  app.requests[1].respond(fleetResponse(oldEquipment, {restrictToScope: true, allowedSites: ["Majri OB"], allowedRegions: []})); await settle();
+  assert.equal(app.render().loaded, true);
+  assert.equal(app.render().loadError, "");
   app.unmount();
 });
 

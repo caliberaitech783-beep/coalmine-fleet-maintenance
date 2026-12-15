@@ -125,6 +125,7 @@ import { dashboardMisQueue, misQueueDate } from "./dashboard-mis-queue.mjs";
 import { indiaWorkflowDateTimeParts } from "./workflow-clock.mjs";
 import { watchVisibleMasterRefresh } from "./master-refresh.mjs";
 import { notifyRequestChange, watchRequestRefresh } from "./request-refresh.mjs";
+import {createFleetRetry} from "./fleet-retry.mjs";
 import { createDashboardRequestLoader, requestDateKey, requestEventDate, splitDashboardRequests } from "./dashboard-request-data.mjs";
 import { BREAKDOWN_MASTER_RECENT_DAYS, recentBreakdownRows } from "./breakdown-master-window.mjs";
 import { lifecycleTimeMatches } from "./dashboard-lifecycle-time.mjs";
@@ -1629,12 +1630,17 @@ function useDashboardEquipment() {
       setLoadError("");
     }
     setLoaded(sameScope && loadedFleetScope.current.loaded);
+    // A failed load retries by itself after 3, 6, 12 and then every 24 seconds, keeping the last
+    // fleet on screen, instead of waiting for the next 30-second refresh or a Retry click.
+    const retry = createFleetRetry({win: window, run: () => { void load(); }});
     const load = async () => {
-    controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    const requestController = controller = new AbortController();
+    // The server answers from a snapshot it keeps in memory, so a healthy load takes well under a
+    // second; this limit only covers the server's own worst case (10 s connection + lookups).
+    const timeout = window.setTimeout(() => requestController.abort(), 30_000);
     await fetch("/api/dashboard/equipment", {
       cache: "no-store",
-      signal: controller.signal,
+      signal: requestController.signal,
       headers: {Authorization: `Bearer ${authToken}`, ...(responseEtag ? {"If-None-Match": responseEtag} : {})},
     })
       .then(async (response) => {
@@ -1650,7 +1656,7 @@ function useDashboardEquipment() {
           // A 304 is deliberately a no-op: updating the timestamp here forced
           // every dashboard chart and fleet aggregate to render again even
           // though no fleet data had changed.
-          if (activeRequest) { setLoaded(true); setLoadError(""); }
+          if (activeRequest) { retry.succeed(); setLoaded(true); setLoadError(""); }
           return;
         }
         if (!Array.isArray(data.records)) throw new Error("Fleet data response was invalid. Please retry.");
@@ -1665,6 +1671,7 @@ function useDashboardEquipment() {
           || !Number.isFinite(Date.parse(data.nextCountDayAt)))
           throw new Error("Fleet daily count response was invalid. Please retry.");
         if (!activeRequest) return;
+        retry.succeed();
         responseEtag = etag;
         loadedFleetScope.current.loaded = true;
         setBreakdownCountChange(change);
@@ -1689,13 +1696,17 @@ function useDashboardEquipment() {
             setUpdatedAt(0);
           }
           setLoaded(loadedFleetScope.current.loaded);
-          setLoadError(error.name === "AbortError" ? "Live fleet loading timed out. Please retry." : error.message || "Could not load fleet data.");
+          const retrying = ![401, 403].includes(error.status) && retry.fail();
+          setLoadError(error.name === "AbortError"
+            ? (retrying ? "Live fleet is taking longer than usual. Retrying automatically…" : "Live fleet loading timed out. Please retry.")
+            : `${error.message || "Could not load fleet data."}${retrying ? " Retrying automatically…" : ""}`);
         }
       }).finally(() => window.clearTimeout(timeout));
     };
     const stopRefresh = watchRequestRefresh(load, { win: window, doc: document, initial: true });
     return () => {
       activeRequest = false;
+      retry.cancel();
       stopRefresh();
       controller?.abort();
     };

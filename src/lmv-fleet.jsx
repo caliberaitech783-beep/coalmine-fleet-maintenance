@@ -1,5 +1,6 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import {watchRequestRefresh} from './request-refresh.mjs';
+import {createFleetRetry} from './fleet-retry.mjs';
 import {recordBelongsToSite} from '../site-location.mjs';
 import {REGION_DATA} from '../region-scope.mjs';
 import {LMV_DETAIL_COLUMNS,LMV_SUMMARY_COLUMNS,lmvCounts,lmvRowsForMode,lmvSiteSummary,lmvSummaryRows} from '../lmv-fleet.mjs';
@@ -13,30 +14,36 @@ export function useLmvFleet(token) {
   useEffect(()=>{
     let active=true,controller,etag='';
     setState(previous=>previous.token===token?previous:{token,records:[],scope:null,loaded:false,error:'',generatedAt:''});
+    // A failed load retries by itself (3, 6, 12, then every 24 seconds) and keeps the last fleet on
+    // screen. The server answers from a snapshot held in memory, so 30 seconds only covers its
+    // worst case; a load replaced by a newer one is dropped quietly, never shown as a timeout.
+    const retry=createFleetRetry({win:window,run:()=>{void load();}});
     const load=async()=>{
-      controller?.abort();controller=new AbortController();
-      const timeout=setTimeout(()=>controller.abort(),15000);
+      controller?.abort();const requestController=controller=new AbortController();let timedOut=false;
+      const timeout=setTimeout(()=>{timedOut=true;requestController.abort();},30000);
       try {
-        const response=await fetch('/api/lmv-fleet',{headers:{Authorization:`Bearer ${token}`,...(etag?{'If-None-Match':etag}:{})},cache:'no-store',signal:controller.signal});
+        const response=await fetch('/api/lmv-fleet',{headers:{Authorization:`Bearer ${token}`,...(etag?{'If-None-Match':etag}:{})},cache:'no-store',signal:requestController.signal});
         // The server answers an unchanged snapshot with 304 and no body. Re-publishing identical
         // records rebuilt every LMV chart and table for nothing, so this clears a visible error
         // from a recovered retry and otherwise leaves the rendered fleet exactly as it is.
         if(response.status===304){
           if(!etag)throw new Error('LMV fleet data could not be verified. Retry.');
-          if(active)setState(previous=>previous.error?{...previous,error:''}:previous);
+          if(active){retry.succeed();setState(previous=>previous.error?{...previous,error:''}:previous);}
           return;
         }
         const data=await response.json();
         if(!response.ok)throw Object.assign(new Error(data.error||'Could not load LMV fleet.'),{status:response.status});
         if(!Array.isArray(data.records)||!data.scope)throw new Error('Invalid LMV fleet response.');
         etag=response.headers?.get?.('etag')||'';
-        if(active)setState({token,...data,loaded:true,error:''});
+        if(active){retry.succeed();setState({token,...data,loaded:true,error:''});}
       }catch(error){if([401,403].includes(error.status))etag='';
-        if(active)setState(previous=>[401,403].includes(error.status)?{token,records:[],scope:null,loaded:false,error:error.message}:({...previous,error:error.name==='AbortError'?'LMV loading timed out. Retry.':error.message}));}
+        if(error.name==='AbortError'&&!timedOut)return;
+        const retrying=active&&![401,403].includes(error.status)&&retry.fail();
+        if(active)setState(previous=>[401,403].includes(error.status)?{token,records:[],scope:null,loaded:false,error:error.message}:({...previous,error:error.name==='AbortError'?(retrying?'LMV is taking longer than usual. Retrying automatically…':'LMV loading timed out. Retry.'):`${error.message}${retrying?' Retrying automatically…':''}`}));}
       finally{clearTimeout(timeout);}
     };
     const stop=watchRequestRefresh(load,{win:window,doc:document,initial:true});
-    return ()=>{active=false;stop();controller?.abort();};
+    return ()=>{active=false;retry.cancel();stop();controller?.abort();};
   },[token,attempt]);
   return {...(state.token===token?state:{records:[],scope:null,loaded:false,error:''}),retry:()=>setAttempt(value=>value+1)};
 }

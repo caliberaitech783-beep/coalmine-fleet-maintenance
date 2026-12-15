@@ -338,14 +338,14 @@ test('a write keeps a revision-keyed feed and still rebuilds it when the revisio
   const cache = createFeedCache();
   let reads = 0;
   const load = async () => { reads += 1; return [`generation-${reads}`]; };
-  assert.deepEqual(await cache.read(load, 'r1', 'lmv-fleet'), ['generation-1']);
+  assert.deepEqual(await cache.read(load, 'r1', 'dashboard'), ['generation-1']);
   // A save during a scanning burst. The revision has not moved, so the rows it would re-read are
   // byte-for-byte the ones already held; rebuilding them is what exhausted the dashboard pool.
   for (let save = 0; save < 200; save += 1) cache.clearUnversioned();
-  assert.deepEqual(await cache.read(load, 'r1', 'lmv-fleet'), ['generation-1']);
+  assert.deepEqual(await cache.read(load, 'r1', 'dashboard'), ['generation-1']);
   assert.equal(reads, 1, 'two hundred saves cost no extra fleet read while the data is unchanged');
   // A write that actually changed the data bumps the revision inside its own transaction.
-  assert.deepEqual(await cache.read(load, 'r2', 'lmv-fleet'), ['generation-2']);
+  assert.deepEqual(await cache.read(load, 'r2', 'dashboard'), ['generation-2']);
   assert.equal(reads, 2, 'a changed revision is never served from the previous generation');
 });
 
@@ -362,9 +362,9 @@ test('the write path still drops anything a revision would not invalidate', asyn
   cache.clearUnversioned();
   assert.equal(await cache.read(load, 'r1', 'ad-hoc'), 4, 'an undeclared feed is still dropped on every write');
   // clear() keeps its blunt meaning for restores and bulk rewrites.
-  await cache.read(load, 'r1', 'lmv-fleet');
+  await cache.read(load, 'r1', 'dashboard');
   cache.clear();
-  await cache.read(load, 'r1', 'lmv-fleet');
+  await cache.read(load, 'r1', 'dashboard');
   assert.equal(reads, 6, 'clear() still empties revision-keyed feeds too');
 });
 

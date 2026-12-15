@@ -1,3 +1,4 @@
+import {createLiveSnapshot,createSerialLane} from "../live-snapshot.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -53,7 +54,8 @@ test("the dashboard endpoint gives the same result on both devices for the same 
     currentDashboardAuthorization:async()=>({session,user}),
     // The live fleet and the midnight opening balance are separate reads now, so the fake
     // answers each with the rows that read's own predicate selects.
-    pool:{async query(sql){queries.push(sql);
+    createLiveSnapshot,fleetSnapshotLane:createSerialLane(),pool:{query(){throw new Error('the shared pool is never used');}},
+    fleetReadPool:{async query(sql){queries.push(sql);
       if(sql.includes("master_records"))return {rows:fleet.map(({id,...record_data})=>({id,record_data}))};
       if(sql.includes("midnightStatus"))return {rows:rows.filter(row=>row.openAtMidnight)};
       return {rows:rows.filter(row=>row.currentlyActive)};

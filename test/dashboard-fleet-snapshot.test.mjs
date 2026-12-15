@@ -83,14 +83,17 @@ test('actual read-only dashboard route derives status before enforcing every rol
   let handlers,authorization;
   const queries=[];
   const {isLmvAsset}=await import('../fleet-registry.mjs');
+  const {createLiveSnapshot,createSerialLane}=await import('../live-snapshot.mjs');
+  const dashboardReadPool={async query(sql){queries.push(sql);return {rows:sql.includes('master_records')
+    ? assets.map(({id,...record_data})=>({id,record_data})) : [{...request,site:'Sasti OB'}]};}};
   const dependencies={...access,reportScopeIncludesSite,isLmvAsset,dashboardFleetSnapshot,fleetChartCounts,dailyCountChange,indiaCountDayWindow,requestFeedCache:createFeedCache(),openingFleetCache:createFeedCache(),
     app:{get(path,...registered){assert.equal(path,'/api/dashboard/equipment');handlers=registered;}},
     requireSession(req,res,next){next();},
     currentDashboardAuthorization:async()=>authorization,
     pool:{query(){throw new Error('The shared pool is saturated');}},
+    // The snapshot is built in the background on the fleet lane, never on the shared pool.
+    createLiveSnapshot,fleetSnapshotLane:createSerialLane(),fleetReadPool:dashboardReadPool,
   };
-  const dashboardReadPool={async query(sql){queries.push(sql);return {rows:sql.includes('master_records')
-    ? assets.map(({id,...record_data})=>({id,record_data})) : [{...request,site:'Sasti OB'}]};}};
   new Function(...Object.keys(dependencies),route)(...Object.values(dependencies));
   for(const role of ['Production User','Maintenance User','MIS User','Manager','Admin','Super Admin']){
     const normal=role.endsWith('User');

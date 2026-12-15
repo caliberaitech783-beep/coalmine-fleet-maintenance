@@ -11,12 +11,15 @@ test("dashboards load fleet records through the dedicated read-only endpoint",()
   assert.match(hook,/fetch\("\/api\/dashboard\/equipment"/);
   assert.match(hook,/cache: "no-store"/);
   assert.match(hook,/let controller;/);
-  assert.match(hook,/controller = new AbortController\(\)/);
-  assert.match(hook,/signal: controller\.signal/);
-  assert.match(hook,/controller\.abort\(\)/);
+  assert.match(hook,/const requestController = controller = new AbortController\(\)/);
+  assert.match(hook,/signal: requestController\.signal/);
+  assert.match(hook,/requestController\.abort\(\)/);
   assert.match(hook,/watchRequestRefresh\(load, \{ win: window, doc: document, initial: true \}\)/);
   assert.match(hook,/stopRefresh\(\);\s*controller\?\.abort\(\)/);
-  assert.match(hook,/window\.setTimeout\(\(\) => controller\.abort\(\), 15_000\)/);
+  // The server answers from memory; the limit covers its worst case and a failure retries itself.
+  assert.match(hook,/window\.setTimeout\(\(\) => requestController\.abort\(\), 30_000\)/);
+  assert.match(hook,/const retry = createFleetRetry\(\{win: window, run: \(\) => \{ void load\(\); \}\}\)/);
+  assert.match(hook,/retry\.cancel\(\);\s*stopRefresh\(\);/);
   assert.match(hook,/if \(!Array\.isArray\(data\.records\)\) throw new Error/);
   assert.match(hook,/typeof data\.scope\.restrictToScope !== "boolean"/);
   assert.match(hook,/data\.scope\.allowedSites !== null && !Array\.isArray/);

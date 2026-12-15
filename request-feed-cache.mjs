@@ -37,7 +37,8 @@ export function requestFeedWriteInvalidates({method, path} = {}) {
 // invalidates itself: a write bumps the revision inside its own transaction, so the next poll
 // reads the new revision, misses this key and rebuilds. A feed belongs here only once its key
 // carries a revision for every table it reads.
-export const REVISION_KEYED_FEEDS = new Set(['workflow', 'dashboard', 'dashboard-equipment', 'info-pulse', 'lmv-fleet']);
+// The Dashboard fleet and LMV snapshots left this cache on 15 Dec 2026 (live-snapshot.mjs).
+export const REVISION_KEYED_FEEDS = new Set(['workflow', 'dashboard', 'info-pulse']);
 
 export function createFeedCache({ttlMs = 30_000, now = Date.now} = {}) {
   const entries = new Map();

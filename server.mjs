@@ -9,6 +9,7 @@ import {protectDeletionPool,installDeletionApproval,resolveDeletionSelection,del
 import {createDeletionWhatsApp} from './deletion-sms.mjs';
 import {seedLmvDemoRecords} from './lmv-fleet.mjs';
 import {registerLmvFleet} from './lmv-fleet-api.mjs';
+import {createLiveSnapshot,createSerialLane} from './live-snapshot.mjs';
 import {registerFullBackup} from './full-backup.mjs';
 import {telegramNotificationText,telegramReportText} from './telegram-message-format.mjs';
 import {groupCurrentUserSessions} from './single-login.mjs';
@@ -248,6 +249,9 @@ const clearMisReadWindows=()=>{misBridgeFeedCache.clear();misBridgeFleetCache.cl
 function closeFeedWindows(res){
   requestFeedCache.clearUnversioned();clearMisReadWindows();
   res.on('finish',()=>requestFeedCache.clearUnversioned());res.on('finish',clearMisReadWindows);
+  // The fleet snapshots also notice the database revision on their own within seconds; this
+  // only brings the next check forward so a save shows on the Dashboard about a second later.
+  res.on('finish',invalidateFleetSnapshots);
 }
 // Only writes that can change requests, remarks, first-trip acceptances or master data close the
 // windows (requestFeedWriteInvalidates). Sign-in, telemetry, notifications, tickets, Telegram,
@@ -367,10 +371,29 @@ const rawDashboardReadPool=new Pool({
   ...warmPoolOptions,
 });
 const dashboardReadPool=protectDeletionPool(rawDashboardReadPool);
+// The Dashboard fleet and LMV panels' own lane (15 Dec 2026). On the dashboard pool they shared
+// three connections with every user's request-list poll and timed out whenever that queue grew
+// (13 waiting while the main pool stood at 0 idle / 45-88 waiting). Their snapshots are now kept
+// by one background reader (live-snapshot.mjs), which holds at most one of these connections;
+// the other answers the panels' session, membership and authority lookups.
+const rawFleetReadPool=new Pool({
+  connectionString:connectionString||undefined,
+  ssl:databaseSsl,
+  max:2,
+  connectionTimeoutMillis:10000,
+  statement_timeout:30000,
+  ...warmPoolOptions,
+});
+const fleetReadPool=protectDeletionPool(rawFleetReadPool);
+// Both fleet snapshots build on this one lane, so background builds hold one connection at most.
+const fleetSnapshotLane=createSerialLane();
+function invalidateFleetSnapshots(){
+  try{dashboardEquipmentSnapshot.invalidate();lmvFleetSnapshot.invalidate();}catch{}
+}
 // The notification LISTEN connection is held for the life of the process; it has a pool of its
 // own so it never takes one of the ten shared connections.
 const listenerPool=new Pool({connectionString:connectionString||undefined,ssl:databaseSsl,max:1,idleTimeoutMillis:0});
-for(const [name,db] of [['operational',rawPool],['sign-in',rawAuthPool],['dashboard',rawDashboardReadPool]])
+for(const [name,db] of [['operational',rawPool],['sign-in',rawAuthPool],['dashboard',rawDashboardReadPool],['fleet',rawFleetReadPool]])
   observeDatabaseQueries(db,{name,thresholdMs:slowRequestThresholdMs});
 
 async function currentDataRevisions(keys,client=pool){
@@ -388,16 +411,23 @@ async function currentDataRevisions(keys,client=pool){
 pool.on('error',error=>console.error('PostgreSQL pool connection error (will reconnect on next query).',error));
 authPool.on('error',error=>console.error('PostgreSQL sign-in pool connection error (will reconnect on next query).',error));
 dashboardReadPool.on('error',error=>console.error('PostgreSQL Dashboard pool connection error (will reconnect on next query).',error));
+fleetReadPool.on('error',error=>console.error('PostgreSQL fleet pool connection error (will reconnect on next query).',error));
 listenerPool.on('error',error=>console.error('PostgreSQL listener connection error (will reconnect on the next subscription).',error));
 process.on('unhandledRejection',(reason)=>console.error('Unhandled promise rejection (kept the server running).',reason));
 const sessionStore=createSessionStore(pool,{cleanup:async()=>({skipped:true,reason:'Historical session cleanup requires owner WhatsApp OTP approval; security token expiry remains active.'})});
 // The same sessions table, reached through the sign-in pool, for the login paths.
 const authSessionStore=createSessionStore(authPool,{cleanup:async()=>({skipped:true,reason:'Historical session cleanup requires owner WhatsApp OTP approval; security token expiry remains active.'})});
 const dashboardSessionStore=createSessionStore(dashboardReadPool);
+const fleetSessionStore=createSessionStore(fleetReadPool);
 function selectDashboardReadPool(req,res,next){
   // Managers use the full workflow feed (without scope=dashboard). Protect its
   // authentication, membership, scope and data reads from background-job load too.
-  if(req.method==='GET'&&(req.path==='/api/dashboard/equipment'||req.path==='/api/lmv-fleet'||req.path==='/api/requests')){
+  // The fleet panels answer from memory, so their few lookups get their own lane and never
+  // wait behind a request-list read.
+  if(req.method==='GET'&&(req.path==='/api/dashboard/equipment'||req.path==='/api/lmv-fleet')){
+    req.dashboardReadPool=fleetReadPool;
+    req.dashboardSessionStore=fleetSessionStore;
+  }else if(req.method==='GET'&&req.path==='/api/requests'){
     req.dashboardReadPool=dashboardReadPool;
     req.dashboardSessionStore=dashboardSessionStore;
   }
@@ -3877,7 +3907,7 @@ app.get('/api/health',async(_req,res)=>{
       crmAdminLockPolicyPaused:ADMIN_LOCK_POLICY_PAUSED,
       oemEmailSchedule:{enabled:scheduledJobsEnabled,mailConfigured:ticketEmailConfiguration().configured,timeZone:'Asia/Kolkata',hour:17},
       cdirRosterRevision,
-      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs},
+      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs},
     });
   }catch(error){
     databaseReady=false;
@@ -5025,7 +5055,7 @@ async function currentUserRecord(session,client=pool){
 // a short window that any master write closes (clearMisReadWindows), like the membership record.
 async function currentDashboardAuthorization(session,client=pool){
   // Transaction callers must read their own writes and never share their snapshot.
-  if(client!==pool&&client!==dashboardReadPool)return loadDashboardAuthorization(session,client);
+  if(client!==pool&&client!==dashboardReadPool&&client!==fleetReadPool)return loadDashboardAuthorization(session,client);
   const key=JSON.stringify([String(session?.login||'').trim().toLowerCase(),String(session?.name||'').trim().toLowerCase(),
     String(session?.userType||''),String(session?.role||''),String(session?.assignedRole||'')]);
   const saved=dashboardAuthorizations.get(key);
@@ -8407,59 +8437,16 @@ app.get('/api/dashboard/equipment',(req,res,next)=>{
     const scope=dashboardEquipmentScope(authorization.session,authorization.user);
     if(!dashboardEquipmentScopeIsUsable(scope))
       return res.status(409).json({error:'No dashboard site or region is assigned to this account. Contact an administrator.'});
-    const revisions=typeof currentDataRevisions==='function'?await currentDataRevisions(['request-feed','master-data'],client):{};
+    // Answered from the background snapshot (live-snapshot.mjs), never by a database read inside
+    // this request. The ETag names the revisions the served snapshot was built from, so a snapshot
+    // a few seconds behind can never be pinned by a 304 once it has caught up.
     const countDay=indiaCountDayWindow();
-    const etag=typeof privateVersionEtag==='function'?privateVersionEtag('dashboard-equipment',revisions,{scope,day:countDay.day,login:authorization.session.login,role:authorization.session.role,assignedRole:authorization.session.assignedRole}):'';
+    let served=await dashboardEquipmentSnapshot.read();
+    // Just after midnight the held snapshot can still describe yesterday; never count it as today.
+    if(served.version.day!==countDay.day)served=await dashboardEquipmentSnapshot.refresh();
+    const {value:{shifts,fleetSnapshot,openingFleetSnapshot},version:{day,revisions}}=served;
+    const etag=typeof privateVersionEtag==='function'?privateVersionEtag('dashboard-equipment',revisions,{scope,day,login:authorization.session.login,role:authorization.session.role,assignedRole:authorization.session.assignedRole}):'';
     if(etag&&typeof sendPrivateNotModified==='function'&&sendPrivateNotModified(req,res,etag))return;
-    // The raw snapshots are identical for every caller. Apply account scope
-    // after the shared read, including when a previous caller warmed the cache.
-    const loadFleet=async()=>{
-      const {rows}=await client.query(`SELECT id,record_data FROM master_records
-        WHERE master_name='Equipment master' ORDER BY created_at ASC`);
-      const records=rows.map(({id,record_data})=>({
-        id,
-        ...(record_data&&typeof record_data==='object'&&!Array.isArray(record_data)?record_data:{}),
-        fleetSource:'Equipment master',
-      })).filter(record=>![record.group||record.equipmentGroup,record.category].some(value=>String(value||'').trim().toUpperCase()==='LMV'));
-      // Until 7 Dec 2026 a single query answered both the live fleet and the midnight opening
-      // balance. Its midnight branch also selects cases that are closed and not idle, which sit
-      // outside maintenance_requests_live_fleet_idx, so the planner fell back to a sequential
-      // scan of the whole table on every dashboard rebuild. The three-connection dashboard pool
-      // filled behind those scans (0 idle with 20 reads queued on 7 Dec 2026) until the
-      // 15-second client timeout fired and the panel showed "Live fleet loading timed out".
-      // The live read below matches that index exactly. The opening balance is a settled
-      // figure for the day, so it is held on openingFleetCache and read about once a minute
-      // for the whole site rather than behind every poll.
-      const fleetColumns=`reference AS ref, equipment_name AS equipment, equipment_group AS "equipmentGroup",
-      door_number AS door, registration_number AS reg, chassis_number AS chassis, site, status, vehicle_idle AS "vehicleIdle",owner_name AS owner,
-      to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "createdAt"`;
-      const {rows:activeFleetRequests}=await client.query(`SELECT ${fleetColumns}
-      FROM maintenance_requests
-      WHERE archived_at IS NULL AND (lower(trim(status)) <> 'closed' OR vehicle_idle=TRUE)`);
-      const loadOpeningFleetRequests=async()=>{
-        const {rows}=await client.query(`SELECT ${fleetColumns},
-        CASE WHEN ideal_requested_at IS NOT NULL AND ideal_requested_at < $1
-          AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1) THEN 'Idle'
-          WHEN ideal_requested_at IS NULL AND lower(trim(status)) IN ('idle','ideal') THEN 'Idle'
-          ELSE 'In progress' END AS "midnightStatus"
-        FROM maintenance_requests
-        WHERE archived_at IS NULL AND started_at < $1 AND ((closed_at IS NULL OR closed_at >= $1) OR (ideal_requested_at < $1 AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1)))`,[countDay.openingAt]);
-        return rows.map(row=>({...row,status:row.midnightStatus}));
-      };
-      const openingFleetRequests=await openingFleetCache.read(loadOpeningFleetRequests,countDay.day,'dashboard-opening-fleet');
-      const {rows:shiftRows}=await client.query(`SELECT id,record_data FROM master_records
-        WHERE master_name='Shift Master' ORDER BY created_at ASC`);
-      const shifts=shiftRows.map(({id,record_data})=>({
-        id,
-        ...(record_data&&typeof record_data==='object'&&!Array.isArray(record_data)?record_data:{}),
-      }));
-      return {
-        shifts,
-        fleetSnapshot:dashboardFleetSnapshot(records,activeFleetRequests),
-        openingFleetSnapshot:dashboardFleetSnapshot(records,openingFleetRequests),
-      };
-    };
-    const {shifts,fleetSnapshot,openingFleetSnapshot}=await requestFeedCache.read(loadFleet,JSON.stringify([countDay.day,revisions]),'dashboard-equipment');
     // Match authorized site aliases so scoped users receive the same shift list as their dashboard data.
     const shiftRecords=shifts.filter(row=>!scope.restrictToScope||reportScopeIncludesSite({sites:scope.allowedSites},row.site));
     const scopedFleet=scopeDashboardEquipmentRecords(fleetSnapshot,authorization.session,authorization.user,scope);
@@ -8467,7 +8454,7 @@ app.get('/api/dashboard/equipment',(req,res,next)=>{
     const breakdownCountChange=dailyCountChange(
       fleetChartCounts(scopedOpeningFleet).breakdown.total,
       fleetChartCounts(scopedFleet).breakdown.total,
-      countDay.day,
+      day,
     );
     const payload={
       records:scopedFleet,
@@ -8479,6 +8466,72 @@ app.get('/api/dashboard/equipment',(req,res,next)=>{
     if(typeof sendPrivateJson==='function')return sendPrivateJson(req,res,'dashboard-equipment',payload,{etag});
     return res.json(payload);
   }catch(error){next(error)}
+});
+// The raw fleet snapshot is identical for every caller; account scope is applied per request
+// above, after the shared read. One background reader keeps it current on the fleet lane: it
+// checks the revisions every few seconds and rebuilds only when they moved. The Equipment and
+// Shift masters are re-read only when master data changed, so a breakdown save costs one
+// indexed read of the live cases.
+async function buildDashboardEquipmentSnapshot({day,openingAt,revisions},previous){
+  const client=fleetReadPool;
+  const mastersUnchanged=previous?.value?.records&&previous.version?.revisions?.['master-data']!==undefined
+    &&previous.version.revisions['master-data']===revisions?.['master-data'];
+  let records=mastersUnchanged?previous.value.records:null,shifts=mastersUnchanged?previous.value.shifts:null;
+  if(!records){
+    const {rows}=await client.query(`SELECT id,record_data FROM master_records
+      WHERE master_name='Equipment master' ORDER BY created_at ASC`);
+    records=rows.map(({id,record_data})=>({
+      id,
+      ...(record_data&&typeof record_data==='object'&&!Array.isArray(record_data)?record_data:{}),
+      fleetSource:'Equipment master',
+    })).filter(record=>![record.group||record.equipmentGroup,record.category].some(value=>String(value||'').trim().toUpperCase()==='LMV'));
+  }
+  // Until 7 Dec 2026 a single query answered both the live fleet and the midnight opening
+  // balance. Its midnight branch also selects cases that are closed and not idle, which sit
+  // outside maintenance_requests_live_fleet_idx, so the planner fell back to a sequential
+  // scan of the whole table on every dashboard rebuild. The live read below matches that index
+  // exactly. The opening balance is a settled figure for the day, so it is held on
+  // openingFleetCache and read about once a minute rather than behind every rebuild.
+  const fleetColumns=`reference AS ref, equipment_name AS equipment, equipment_group AS "equipmentGroup",
+  door_number AS door, registration_number AS reg, chassis_number AS chassis, site, status, vehicle_idle AS "vehicleIdle",owner_name AS owner,
+  to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "createdAt"`;
+  const {rows:activeFleetRequests}=await client.query(`SELECT ${fleetColumns}
+  FROM maintenance_requests
+  WHERE archived_at IS NULL AND (lower(trim(status)) <> 'closed' OR vehicle_idle=TRUE)`);
+  const loadOpeningFleetRequests=async()=>{
+    const {rows}=await client.query(`SELECT ${fleetColumns},
+    CASE WHEN ideal_requested_at IS NOT NULL AND ideal_requested_at < $1
+      AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1) THEN 'Idle'
+      WHEN ideal_requested_at IS NULL AND lower(trim(status)) IN ('idle','ideal') THEN 'Idle'
+      ELSE 'In progress' END AS "midnightStatus"
+    FROM maintenance_requests
+    WHERE archived_at IS NULL AND started_at < $1 AND ((closed_at IS NULL OR closed_at >= $1) OR (ideal_requested_at < $1 AND (ideal_approved_at IS NULL OR ideal_approved_at >= $1)))`,[openingAt]);
+    return rows.map(row=>({...row,status:row.midnightStatus}));
+  };
+  const openingFleetRequests=await openingFleetCache.read(loadOpeningFleetRequests,day,'dashboard-opening-fleet');
+  if(!shifts){
+    const {rows:shiftRows}=await client.query(`SELECT id,record_data FROM master_records
+      WHERE master_name='Shift Master' ORDER BY created_at ASC`);
+    shifts=shiftRows.map(({id,record_data})=>({
+      id,
+      ...(record_data&&typeof record_data==='object'&&!Array.isArray(record_data)?record_data:{}),
+    }));
+  }
+  return {
+    records,
+    shifts,
+    fleetSnapshot:dashboardFleetSnapshot(records,activeFleetRequests),
+    openingFleetSnapshot:dashboardFleetSnapshot(records,openingFleetRequests),
+  };
+}
+const dashboardEquipmentSnapshot=createLiveSnapshot({
+  name:'dashboard-equipment',
+  lane:fleetSnapshotLane,
+  readVersion:async()=>{
+    const countDay=indiaCountDayWindow();
+    return {day:countDay.day,openingAt:countDay.openingAt,revisions:typeof currentDataRevisions==='function'?await currentDataRevisions(['request-feed','master-data'],fleetReadPool):{}};
+  },
+  build:buildDashboardEquipmentSnapshot,
 });
 
 app.get('/api/reports/master-data',requireSession,async(req,res,next)=>{
@@ -9226,7 +9279,7 @@ app.patch('/api/requests/:reference/delayed-reason',requireSession,requireMainte
 
 // Vite fingerprints every file under /app-assets, so a deploy changes the URL and
 // browsers may keep these for a year. index.html is still revalidated.
-registerLmvFleet(app,{pool,requireSession,currentDashboardAuthorization,currentDataRevisions,privateVersionEtag,sendPrivateNotModified,feedCache:requestFeedCache});
+const lmvFleetSnapshot=registerLmvFleet(app,{pool,requireSession,currentDashboardAuthorization,currentDataRevisions,privateVersionEtag,sendPrivateNotModified,snapshotPool:fleetReadPool,lane:fleetSnapshotLane});
 registerBreakdownResponsibilityRoute();
 registerReopenBreakdownRoute();
 // Legacy directory snapshots embed unfiltered phone numbers. Use the protected API.
