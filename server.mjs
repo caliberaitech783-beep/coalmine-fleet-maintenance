@@ -5614,6 +5614,36 @@ async function vehicleTransferSiteOptions(client=pool){
   return [...new Map(configured.map(displaySiteName).filter(Boolean).map((site)=>[canonicalSiteName(site),site])).values()];
 }
 
+const APPROVED_DIRECT_CHANDRAPUR_TRANSFER='VT-1797486081874-9342';
+async function completeApprovedDirectChandrapurTransfer(client=pool){
+  await client.query('BEGIN');
+  try{
+    const {rows}=await client.query(`SELECT id,record_data FROM master_records
+      WHERE master_name='Vehicle transfers' AND lower(record_data->>'transferNo')=lower($1)
+      ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE`,[APPROVED_DIRECT_CHANDRAPUR_TRANSFER]);
+    const transferRow=rows[0];
+    if(!transferRow){await client.query('ROLLBACK');return {skipped:true,reason:'transfer not found'}}
+    const before=transferRow.record_data||{};
+    if(!isChandrapurHeadOffice(before.destination)){await client.query('ROLLBACK');return {skipped:true,reason:'destination is not Chandrapur HO'}}
+    if(before.directChandrapurTransfer===true&&vehicleTransferStatus(before)===VEHICLE_TRANSFER_STATUS.COMPLETED&&before.vehicleMasterUpdatedAt){
+      await client.query('ROLLBACK');return {skipped:true,reason:'already completed'};
+    }
+    const equipmentRows=await client.query(`SELECT id,record_data FROM master_records WHERE master_name='Equipment master' FOR UPDATE`);
+    const equipmentRow=equipmentRows.rows.find((row)=>transferMatchesEquipment(before,{id:row.id,...row.record_data}));
+    if(!equipmentRow)throw new Error(`Vehicle Master record not found for ${APPROVED_DIRECT_CHANDRAPUR_TRANSFER}.`);
+    const completedAt=new Date().toISOString();
+    const completedBy='Admin';
+    const updated={...before,status:VEHICLE_TRANSFER_STATUS.COMPLETED,directChandrapurTransfer:true,
+      directTransferBy:completedBy,directTransferLogin:'admin',directTransferAt:completedAt,
+      vehicleMasterUpdatedAt:completedAt,vehicleMasterRecordId:equipmentRow.id};
+    const updatedEquipment=applyAcceptedVehicleTransfer(equipmentRow.record_data,updated,{acceptedAt:completedAt,acceptedBy:completedBy});
+    await client.query(`UPDATE master_records SET record_data=$1::jsonb WHERE id=$2 AND master_name='Equipment master'`,[JSON.stringify(updatedEquipment),equipmentRow.id]);
+    await client.query(`UPDATE master_records SET record_data=$1::jsonb WHERE id=$2 AND master_name='Vehicle transfers'`,[JSON.stringify(updated),transferRow.id]);
+    await client.query('COMMIT');
+    return {completed:true,equipmentMasterId:equipmentRow.id};
+  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error}
+}
+
 app.get('/api/vehicle-transfers',requireSession,async(req,res,next)=>{
   try{
     const context=await vehicleTransferAccessContext(req.session);
@@ -9460,6 +9490,13 @@ setStaggeredInterval(observeDatabasePressure,15_000);
 async function initializeDatabase(){
   try{
     await migrate();
+    await completeApprovedDirectChandrapurTransfer().then(async(result)=>{
+      if(!result.completed)return;
+      console.log(`${APPROVED_DIRECT_CHANDRAPUR_TRANSFER} completed as an Admin direct transfer to ${CHANDRAPUR_HEAD_OFFICE}.`);
+      await appendBackendProcessAudit({module:'Vehicle transfers',action:'Admin direct transfer to Chandrapur HO',
+        targetReference:APPROVED_DIRECT_CHANDRAPUR_TRANSFER,
+        reason:`Approved existing transfer completed directly; Vehicle Master ${result.equipmentMasterId} updated. Destination MIS verification and PM acceptance were not required.`});
+    });
     // Every authenticated request and every sign-in looks a user up by login. Without this index
     // each lookup read the whole Users & employees master. Built without blocking writes.
     await pool.query("CREATE INDEX CONCURRENTLY IF NOT EXISTS users_login_lookup ON master_records ((lower(trim(record_data->>'login')))) WHERE master_name='Users & employees'")

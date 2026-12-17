@@ -93,6 +93,9 @@ test('server and interface wire submission, both PM actions, audit, notification
   assert.match(server,/Only an Admin can transfer a vehicle directly to/);
   assert.match(server,/Admin direct transfer to Chandrapur HO/);
   assert.match(server,/directChandrapur\?VEHICLE_TRANSFER_STATUS\.COMPLETED/);
+  assert.match(server,/APPROVED_DIRECT_CHANDRAPUR_TRANSFER='VT-1797486081874-9342'/);
+  assert.match(server,/completeApprovedDirectChandrapurTransfer\(\)/);
+  assert.match(server,/applyAcceptedVehicleTransfer\(equipmentRow\.record_data,updated/);
   assert.match(server,/'Submit vehicle transfer'/);
   assert.match(server,/action:'Release vehicle from source'/);
   assert.match(server,/action:'Verify vehicle at destination'/);
