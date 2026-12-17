@@ -166,6 +166,7 @@ import { effectiveInfoPulseEtcTimestamp } from "../ai-feeder.mjs";
 import EtcCountdown from "./etc-countdown.jsx";
 import { etcCountdown, etcDisplayValue, etcRemainingSortValue, etcSortValue } from "./etc-countdown.mjs";
 import { recordBelongsToSite, recordsForSite } from "../site-location.mjs";
+import {dashboardVisibleRegions} from "../dashboard-site-visibility.mjs";
 import {
   findRequestEquipment,
   requestEquipmentDetails,
@@ -517,7 +518,7 @@ if (typeof window !== "undefined" && typeof window.fetch === "function" && !wind
     }
   };
 }
-const subsidiaryData = REGION_DATA;
+const subsidiaryData = dashboardVisibleRegions(REGION_DATA);
 const nav = [
   ["Dashboard", LayoutDashboard],
   ["CD", BookOpen],
@@ -2208,8 +2209,9 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
   const normalizedAllowedSites=useMemo(()=>Array.isArray(equipmentScope?.allowedSites)?equipmentScope.allowedSites.filter(Boolean):null,[equipmentScope]);
   const normalizedAllowedRegions=useMemo(()=>Array.isArray(equipmentScope?.allowedRegions)?equipmentScope.allowedRegions.filter((region)=>region&&region!=="All"):null,[equipmentScope]);
   const restrictToScope=equipmentScope?.restrictToScope===true;
-  const scopedEquipment=useMemo(()=>normalizedAllowedSites?.length?equipmentRecords.filter((record)=>normalizedAllowedSites.some((site)=>recordBelongsToSite(record,site))):restrictToScope?[]:equipmentRecords,[normalizedAllowedSites,equipmentRecords,restrictToScope]);
-  const scopedBreakdowns=useMemo(()=>equipmentLoaded?(normalizedAllowedSites?.length?requests.filter((record)=>normalizedAllowedSites.some((site)=>recordBelongsToSite(record,site))):restrictToScope?[]:requests):[],[equipmentLoaded,normalizedAllowedSites,requests,restrictToScope]);
+  const dashboardRecordIsVisible=(record)=>!recordBelongsToSite(record,'Lalpeth OC');
+  const scopedEquipment=useMemo(()=>(normalizedAllowedSites?.length?equipmentRecords.filter((record)=>normalizedAllowedSites.some((site)=>recordBelongsToSite(record,site))):restrictToScope?[]:equipmentRecords).filter(dashboardRecordIsVisible),[normalizedAllowedSites,equipmentRecords,restrictToScope]);
+  const scopedBreakdowns=useMemo(()=>equipmentLoaded?(normalizedAllowedSites?.length?requests.filter((record)=>normalizedAllowedSites.some((site)=>recordBelongsToSite(record,site))):restrictToScope?[]:requests).filter(dashboardRecordIsVisible):[],[equipmentLoaded,normalizedAllowedSites,requests,restrictToScope]);
   const requestMatchesDashboardShift = (record = {}, value) => timestampMatchesDashboardShift(value,{site:record.site||record.reportSite||record.currentLocation||record.location,shifts:shiftRecords,shift:dashboardShift,from:dashboardFrom,to:dashboardTo,now});
   const requestHasSelectedDashboardShift = (record = {}) => dashboardShift === "all" || [
     record.start,record.createdAt,record.acceptedAt,record.inProgressAt,record.closedAt,record.verifiedAt,record.firstTripAt,record.productionFirstTripAt,record.idealRequestedAt,record.idealApprovedAt,
@@ -2239,7 +2241,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
     return !normalizedAllowedSites?.length||region.sites.some((site)=>normalizedAllowedSites.some((allowed)=>recordBelongsToSite({site:allowed},site)));
   }),[subsidiaryData,normalizedAllowedRegions,normalizedAllowedSites]);
   const selectedRegion = availableRegions.find((region) => region.code === dashboardRegion);
-  const selectedSites = useMemo(() => (selectedRegion?.sites || [...new Set([...availableRegions.flatMap(region => region.sites), ...scopedEquipment.map(record => record.currentLocation || record.location || record.site), ...scopedBreakdowns.map(record => record.site)].filter(Boolean))]).filter((site) => !normalizedAllowedSites?.length || normalizedAllowedSites.some((allowed) => recordBelongsToSite({ site: allowed }, site))), [selectedRegion,availableRegions,scopedEquipment,scopedBreakdowns,normalizedAllowedSites]);
+  const selectedSites = useMemo(() => (selectedRegion?.sites || [...new Set([...availableRegions.flatMap(region => region.sites), ...scopedEquipment.map(record => record.currentLocation || record.location || record.site), ...scopedBreakdowns.map(record => record.site)].filter(Boolean))]).filter((site) => !recordBelongsToSite({site},'Lalpeth OC')&&(!normalizedAllowedSites?.length || normalizedAllowedSites.some((allowed) => recordBelongsToSite({ site: allowed }, site)))), [selectedRegion,availableRegions,scopedEquipment,scopedBreakdowns,normalizedAllowedSites]);
   const activeSites = useMemo(() => dashboardSite !== "all" ? [dashboardSite] : selectedSites, [dashboardSite,selectedSites]);
   const locationEquipment = useMemo(() => selectedRegion || dashboardSite !== "all" ? scopedEquipment.filter((record) => activeSites.some((site) => recordBelongsToSite(record, site))) : scopedEquipment, [selectedRegion,dashboardSite,scopedEquipment,activeSites]);
   const locationBreakdowns = useMemo(() => selectedRegion || dashboardSite !== "all" ? scopedBreakdowns.filter((record) => activeSites.some((site) => recordBelongsToSite(record, site))) : scopedBreakdowns, [selectedRegion,dashboardSite,scopedBreakdowns,activeSites]);
@@ -2256,7 +2258,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
   const visibleBreakdowns = useMemo(() => historicalRequests
     .map((record)=>{const equipment=equipmentForRequest(record);return {...record,make:equipment?.make||record.make||"",model:equipment?.model||record.model||""}}), [historicalRequests,resolveLocationEquipment,locationEquipment]);
   const liveFleetCounts = useMemo(() => fleetChartCounts(visibleEquipment, liveBreakdowns), [visibleEquipment,liveBreakdowns]);
-  const locationLmv = useMemo(() => lmvFleet.records.filter(record => (!selectedRegion || selectedRegion.sites.some(site => recordBelongsToSite(record,site))) && (dashboardSite === "all" || recordBelongsToSite(record,dashboardSite))), [lmvFleet.records, selectedRegion, dashboardSite]);
+  const locationLmv = useMemo(() => lmvFleet.records.filter(dashboardRecordIsVisible).filter(record => (!selectedRegion || selectedRegion.sites.some(site => recordBelongsToSite(record,site))) && (dashboardSite === "all" || recordBelongsToSite(record,dashboardSite))), [lmvFleet.records, selectedRegion, dashboardSite]);
   const resolveLocationLmv = useMemo(() => createFleetAssetResolver(locationLmv), [locationLmv]);
   const shiftLmvIndexes = useMemo(() => new Set(dashboardActivityBreakdowns.map((request) => resolveLocationLmv(request, {allowTransferred:true}).assetIndex).filter((index) => index !== null)), [dashboardActivityBreakdowns,resolveLocationLmv]);
   const visibleLmv = useMemo(() => dashboardShift === "all" ? locationLmv : locationLmv.filter((_record,index) => shiftLmvIndexes.has(index)), [dashboardShift,locationLmv,shiftLmvIndexes]);
