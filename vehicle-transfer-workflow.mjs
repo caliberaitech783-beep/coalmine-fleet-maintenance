@@ -27,6 +27,12 @@ export const VEHICLE_TRANSFER_VIEW = Object.freeze({
   ACCEPT: 'accept',
 });
 
+export const CHANDRAPUR_HEAD_OFFICE = 'Chandrapur HO';
+
+export function isChandrapurHeadOffice(value = '') {
+  return canonicalSiteName(value) === canonicalSiteName(CHANDRAPUR_HEAD_OFFICE);
+}
+
 export function vehicleTransferStatus(record = {}) {
   const value = String(record.status || '').trim();
   if (Object.values(VEHICLE_TRANSFER_STATUS).includes(value)) return value;
@@ -68,6 +74,12 @@ export function applyAcceptedVehicleTransfer(equipment = {}, transfer = {}, {acc
 }
 
 export function vehicleTransferProgress(record = {}) {
+  if (record.directChandrapurTransfer === true) return [
+    {key: 'submitted', label: 'Admin submitted', complete: true, detail: record.submittedBy || ''},
+    {key: 'source', label: 'Source approval not required', complete: true, detail: 'Admin direct transfer'},
+    {key: 'mis', label: 'Destination MIS verification not required', complete: true, detail: CHANDRAPUR_HEAD_OFFICE},
+    {key: 'destination', label: 'Destination PM acceptance not required', complete: true, detail: record.directTransferBy || 'Admin'},
+  ];
   const status = vehicleTransferStatus(record);
   return [
     {key: 'submitted', label: 'MIS submitted', complete: true, detail: record.submittedBy || ''},
@@ -85,6 +97,10 @@ const auditDate = (value) => {
 };
 
 export function vehicleTransferWorkStatus(record = {}) {
+  if (record.directChandrapurTransfer === true) return {
+    completed: `Admin direct transfer to ${CHANDRAPUR_HEAD_OFFICE}${record.directTransferBy ? ` by ${auditText(record.directTransferBy, 120)}` : ''}`,
+    pending: 'None - MIS verification and PM acceptance were not required',
+  };
   const status = vehicleTransferStatus(record);
   const completed = [
     `MIS submitted${record.submittedBy ? ` by ${auditText(record.submittedBy, 120)}` : ''}`,

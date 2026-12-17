@@ -177,7 +177,7 @@ import {BREAKDOWN_SUB_CATEGORY_DEFAULTS,BREAKDOWN_SUB_CATEGORY_MAPPINGS,validate
 import {requestsVisibleGlobally,requestsVisibleToSession} from './mis-request-visibility.mjs';
 import {archiveSchemaSql,previewRequestArchive,archiveRequests,restoreRequestArchive} from './request-archive.mjs';
 import {serverErrorHandler} from './server-error-response.mjs';
-import {VEHICLE_TRANSFER_STATUS,applyAcceptedVehicleTransfer,transfersWithDoorNumbers,transferMatchesEquipment,vehicleTransferAuditDetails,vehicleTransferStatus,vehicleTransferValidationError} from './vehicle-transfer-workflow.mjs';
+import {CHANDRAPUR_HEAD_OFFICE,VEHICLE_TRANSFER_STATUS,applyAcceptedVehicleTransfer,isChandrapurHeadOffice,transfersWithDoorNumbers,transferMatchesEquipment,vehicleTransferAuditDetails,vehicleTransferStatus,vehicleTransferValidationError} from './vehicle-transfer-workflow.mjs';
 import {legacyEtcRepairPlan,legacyEtcRepairReason} from './legacy-etc-repair.mjs';
 import {SHIFT_MASTER_DEFAULTS,normalizeShiftRecord,shiftIdentity} from './shift-master.mjs';
 import {requestShiftLabel} from './request-shift.mjs';
@@ -5550,7 +5550,9 @@ async function vehicleTransferAccessContext(session,client=pool){
   const scope=manager?managerReportScope(user):userSiteScope(user);
   return {user,administrator,manager,misUser,misManager,pmManager,scope,
     canView:administrator||misUser||misManager||pmManager,
-    canSubmit:misUser||misManager};
+    canSubmit:administrator||misUser||misManager,
+    canSubmitWorkflow:misUser||misManager,
+    canDirectChandrapur:administrator};
 }
 
 function transferVisibleToContext(record,context){
@@ -5632,11 +5634,16 @@ app.get('/api/vehicle-transfers',requireSession,async(req,res,next)=>{
       }));
     const equipment=equipmentRows.map((row)=>({id:row.id,...row.record_data})).filter((record)=>{
       if(!context.canSubmit)return false;
+      if(context.canDirectChandrapur)return true;
       const site=record.currentLocation||record.location||record.site;
       return reportScopeIncludesSite(context.scope,site);
     });
+    const availableSites=context.canDirectChandrapur
+      ?sites.filter(isChandrapurHeadOffice)
+      :sites.filter((site)=>!isChandrapurHeadOffice(site));
     res.set('Cache-Control','private, no-store');
-    res.json({records:transfersWithDoorNumbers(records,equipmentRows.map(row=>({...row.record_data,id:row.id}))),equipment,sites,capabilities:{canSubmit:context.canSubmit,canApproveSource:context.pmManager,
+    res.json({records:transfersWithDoorNumbers(records,equipmentRows.map(row=>({...row.record_data,id:row.id}))),equipment,sites:availableSites,capabilities:{canSubmit:context.canSubmit,
+      canDirectChandrapur:context.canDirectChandrapur,canApproveSource:context.pmManager,
       canVerifyDestination:context.misUser||context.misManager,canAcceptDestination:context.pmManager}});
   }catch(error){next(error)}
 });
@@ -5645,7 +5652,10 @@ app.post('/api/vehicle-transfers',requireSession,async(req,res,next)=>{
   const client=await pool.connect();
   try{
     const context=await vehicleTransferAccessContext(req.session,client);
-    if(!context.canSubmit)return res.status(403).json({error:'Only an MIS User or MIS Manager can submit a vehicle transfer.'});
+    const requestedDestination=String(req.body?.destination||'').trim();
+    const directChandrapur=isChandrapurHeadOffice(requestedDestination);
+    if(directChandrapur&&!context.canDirectChandrapur)return res.status(403).json({error:`Only an Admin can transfer a vehicle directly to ${CHANDRAPUR_HEAD_OFFICE}.`});
+    if(!directChandrapur&&!context.canSubmitWorkflow)return res.status(403).json({error:'Only an MIS User or MIS Manager can submit a vehicle transfer.'});
     const equipmentId=Number(req.body?.equipmentMasterId);
     await client.query('BEGIN');
     const {rows:equipmentRows}=await client.query(`SELECT id,record_data FROM master_records
@@ -5654,18 +5664,20 @@ app.post('/api/vehicle-transfers',requireSession,async(req,res,next)=>{
     if(!equipmentRow){await client.query('ROLLBACK');return res.status(404).json({error:'The selected vehicle is no longer available in Vehicle Master.'})}
     const equipment={id:equipmentRow.id,...equipmentRow.record_data};
     const source=displaySiteName(equipment.currentLocation||equipment.location||equipment.site||'');
-    const permittedSource=reportScopeIncludesSite(context.scope,source);
+    const permittedSource=context.canDirectChandrapur||reportScopeIncludesSite(context.scope,source);
     if(!permittedSource){await client.query('ROLLBACK');return res.status(403).json({error:'You can submit transfers only for vehicles at your assigned locations.'})}
     const transferNo=String(req.body?.transferNo||'').trim().slice(0,80)||`VT-${Date.now()}-${randomUUID().slice(0,4).toUpperCase()}`;
     const record=normalizeOperationalSiteFields({
       transferNo,transferDate:String(req.body?.transferDate||'').trim(),source,
-      destination:String(req.body?.destination||'').trim(),equipmentMasterId:equipmentRow.id,
+      destination:requestedDestination,equipmentMasterId:equipmentRow.id,
       equipment:equipment.door||equipment.reg||equipment.equipmentName||equipment.itemName||'',door:equipmentDoorNumber(equipment),reg:equipment.reg||'',
       modelNo:equipment.modelNo||equipment.model||'',manufacturerSerialNo:equipment.manufacturerSerialNo||'',lastMaintenanceDate:equipment.lastMaintenanceDate||'',
       chassisNo:equipment.chassisNo||'',driver:String(req.body?.driver||'').trim().slice(0,160),
       dieselQty:String(req.body?.dieselQty||'').trim().slice(0,80),kmr:String(req.body?.kmr||'').trim().slice(0,80),hmr:String(req.body?.hmr||'').trim().slice(0,80),
-      remarks:String(req.body?.remarks||'').trim().slice(0,1000),status:VEHICLE_TRANSFER_STATUS.SOURCE_APPROVAL,
+      remarks:String(req.body?.remarks||'').trim().slice(0,1000),status:directChandrapur?VEHICLE_TRANSFER_STATUS.COMPLETED:VEHICLE_TRANSFER_STATUS.SOURCE_APPROVAL,
       submittedBy:req.session.name||req.session.login||'MIS',submittedLogin:String(req.session.login||'').trim().toLowerCase(),submittedAt:new Date().toISOString(),
+      ...(directChandrapur?{directChandrapurTransfer:true,directTransferBy:req.session.name||req.session.login||'Admin',
+        directTransferLogin:String(req.session.login||'').trim().toLowerCase(),directTransferAt:new Date().toISOString()}:{}),
     });
     const validationError=vehicleTransferValidationError(record);
     if(validationError){await client.query('ROLLBACK');return res.status(400).json({error:validationError})}
@@ -5677,13 +5689,20 @@ app.post('/api/vehicle-transfers',requireSession,async(req,res,next)=>{
         String(equipmentRow.id),[VEHICLE_TRANSFER_STATUS.SOURCE_APPROVAL,VEHICLE_TRANSFER_STATUS.MIS_VERIFICATION,VEHICLE_TRANSFER_STATUS.DESTINATION_ACCEPTANCE]
       ]);
     if(pending.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'This vehicle already has a transfer awaiting approval or acceptance.'})}
+    const savedRecord=directChandrapur?{...record,vehicleMasterUpdatedAt:record.directTransferAt,vehicleMasterRecordId:equipmentRow.id}:record;
+    if(directChandrapur){
+      const updatedEquipment=applyAcceptedVehicleTransfer(equipment,savedRecord,{acceptedAt:savedRecord.directTransferAt,acceptedBy:savedRecord.directTransferBy});
+      await client.query(`UPDATE master_records SET record_data=$1::jsonb WHERE id=$2 AND master_name='Equipment master'`,[JSON.stringify(updatedEquipment),equipmentRow.id]);
+    }
     const {rows}=await client.query(`INSERT INTO master_records (master_name,record_data) VALUES ('Vehicle transfers',$1::jsonb)
-      RETURNING id,record_data,created_at`,[JSON.stringify(record)]);
+      RETURNING id,record_data,created_at`,[JSON.stringify(savedRecord)]);
     await client.query('COMMIT');
-    const saved={id:rows[0].id,...rows[0].record_data,submittedAt:rows[0].record_data.submittedAt||rows[0].created_at,status:VEHICLE_TRANSFER_STATUS.SOURCE_APPROVAL};
-    const recipients=await vehicleTransferPmLogins(pool,saved.source);
-    await addTicketNotificationsBestEffort(pool,recipients,saved.transferNo,`Vehicle transfer ${saved.transferNo} for ${saved.equipment} is awaiting source-site PM dispatch approval from ${saved.source} to ${saved.destination}.`,null,{whatsapp:false});
-    req.audit={eventType:'Vehicle transfer',module:'Vehicle transfers',action:'Submit vehicle transfer',targetType:'Vehicle transfer',targetReference:saved.transferNo,
+    const saved={id:rows[0].id,...rows[0].record_data,submittedAt:rows[0].record_data.submittedAt||rows[0].created_at,status:vehicleTransferStatus(rows[0].record_data)};
+    if(!directChandrapur){
+      const recipients=await vehicleTransferPmLogins(pool,saved.source);
+      await addTicketNotificationsBestEffort(pool,recipients,saved.transferNo,`Vehicle transfer ${saved.transferNo} for ${saved.equipment} is awaiting source-site PM dispatch approval from ${saved.source} to ${saved.destination}.`,null,{whatsapp:false});
+    }
+    req.audit={eventType:'Vehicle transfer',module:'Vehicle transfers',action:directChandrapur?'Admin direct transfer to Chandrapur HO':'Submit vehicle transfer',targetType:'Vehicle transfer',targetReference:saved.transferNo,
       ...vehicleTransferAuditDetails(saved,{previousStatus:'Draft'})};
     res.status(201).json(saved);
   }catch(error){await client.query('ROLLBACK').catch(()=>{});next(error)}finally{client.release()}

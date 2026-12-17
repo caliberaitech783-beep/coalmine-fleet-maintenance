@@ -34,7 +34,7 @@ function TransferProgress({record}) {
   </ol>;
 }
 
-function TransferForm({Dialog, equipment, sites, token, onClose, onSaved}) {
+function TransferForm({Dialog, equipment, sites, token, directChandrapur = false, onClose, onSaved}) {
   const [equipmentId, setEquipmentId] = useState('');
   const [saving, setSaving] = useState(false);
   const selected = equipment.find((record) => String(record.id) === equipmentId);
@@ -74,7 +74,7 @@ function TransferForm({Dialog, equipment, sites, token, onClose, onSaved}) {
   };
   return <Dialog title="New vehicle transfer request" close={onClose} className="vehicle-transfer-form-modal">
     <form className="vehicle-transfer-form" onSubmit={submit}>
-      <div className="vehicle-transfer-form-intro"><Send /><span><b>MIS submits the transfer</b><small>The source-site PM approves dispatch, destination MIS verifies the arrival, then the destination-site PM accepts it.</small></span></div>
+      <div className="vehicle-transfer-form-intro"><Send /><span><b>{directChandrapur ? 'Admin direct transfer to Chandrapur HO' : 'MIS submits the transfer'}</b><small>{directChandrapur ? 'Vehicle Master is updated immediately. Source approval, destination MIS verification, and destination PM acceptance are not required.' : 'The source-site PM approves dispatch, destination MIS verifies the arrival, then the destination-site PM accepts it.'}</small></span></div>
       <div className="formgrid">
         <SearchableSelect label="Vehicle / equipment" name="equipmentMasterId" options={equipmentOptions} value={equipmentId} onChange={setEquipmentId} required placeholder="Search door, registration, make, model, chassis, or site" emptyText="No matching vehicle or equipment found." />
         <label>Transfer date *<DateInput name="transferDate" required defaultValue={indiaDateInput()} /></label>
@@ -93,7 +93,7 @@ function TransferForm({Dialog, equipment, sites, token, onClose, onSaved}) {
         <label className="full">Transfer remarks<textarea name="remarks" rows="3" placeholder="Condition, documents, attachments, or handover notes" /></label>
       </div>
       {selected && <div className="vehicle-transfer-selected"><Truck /><span><b>{equipmentLabel(selected)}</b><small>Chassis: {selected.chassisNo || 'Not recorded'} · Serial: {selected.manufacturerSerialNo || 'Not recorded'}</small></span></div>}
-      <footer><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={saving || !source}><Send /> {saving ? 'Submitting…' : 'Send for source approval'}</button></footer>
+      <footer><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={saving || !source}><Send /> {saving ? 'Submitting…' : directChandrapur ? 'Transfer directly' : 'Send for source approval'}</button></footer>
     </form>
   </Dialog>;
 }
@@ -207,6 +207,6 @@ export default function VehicleTransferWorkflow({session, Dialog, ExportMenu, em
         {(record.canApproveSource || record.canVerifyDestination || record.canAcceptDestination) && <div className="vehicle-transfer-actions">{record.canApproveSource && <button type="button" className="primary" disabled={workingId === String(record.id)} onClick={() => act(record, 'source-approval')}><Send /> {workingId === String(record.id) ? 'Releasing…' : 'Release vehicle'}</button>}{record.canVerifyDestination && <button type="button" className="primary verify" disabled={workingId === String(record.id)} onClick={() => act(record, 'destination-verification')}><ShieldCheck /> {workingId === String(record.id) ? 'Verifying…' : 'Verify at destination'}</button>}{record.canAcceptDestination && <button type="button" className="primary accept" disabled={workingId === String(record.id)} onClick={() => act(record, 'destination-acceptance')}><CheckCircle2 /> {workingId === String(record.id) ? 'Accepting…' : 'Accept vehicle'}</button>}</div>}
       </article>) : <div className="vehicle-transfer-empty"><Search /><b>{activeView === VEHICLE_TRANSFER_VIEW.RELEASE ? 'No vehicles are waiting for release at your sites.' : activeView === VEHICLE_TRANSFER_VIEW.ACCEPT ? 'No vehicles are waiting for acceptance at your sites.' : 'No transfers match this view.'}</b></div>}
     </div>}
-    {showForm && Dialog && <TransferForm Dialog={Dialog} equipment={state.equipment || []} sites={state.sites || []} token={token} onClose={() => setShowForm(false)} onSaved={() => { setNotice('Transfer submitted. The source-site PM has been notified.'); void load(); }} />}
+    {showForm && Dialog && <TransferForm Dialog={Dialog} equipment={state.equipment || []} sites={state.sites || []} token={token} directChandrapur={state.capabilities.canDirectChandrapur === true} onClose={() => setShowForm(false)} onSaved={(saved) => { setNotice(saved.directChandrapurTransfer ? 'Vehicle transferred directly to Chandrapur HO. Vehicle Master has been updated.' : 'Transfer submitted. The source-site PM has been notified.'); void load(); }} />}
   </section>;
 }

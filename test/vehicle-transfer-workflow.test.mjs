@@ -4,7 +4,9 @@ import {readFileSync} from 'node:fs';
 import {
   VEHICLE_TRANSFER_STATUS,
   VEHICLE_TRANSFER_VIEW,
+  CHANDRAPUR_HEAD_OFFICE,
   applyAcceptedVehicleTransfer,
+  isChandrapurHeadOffice,
   transferMatchesEquipment,
   vehicleTransferAuditDetails,
   vehicleTransferProgress,
@@ -57,6 +59,15 @@ test('PM tabs separate release and acceptance work queues',()=>{
   assert.deepEqual(vehicleTransferViewRecords(records,VEHICLE_TRANSFER_VIEW.ACCEPT).map(({id})=>id),[2]);
 });
 
+test('Chandrapur HO direct transfers complete without MIS or PM stages',()=>{
+  assert.equal(CHANDRAPUR_HEAD_OFFICE,'Chandrapur HO');
+  assert.equal(isChandrapurHeadOffice('  CHANDRAPUR HO  '),true);
+  const record={status:VEHICLE_TRANSFER_STATUS.COMPLETED,directChandrapurTransfer:true,submittedBy:'Admin',directTransferBy:'Admin'};
+  assert.deepEqual(vehicleTransferProgress(record).map(stage=>[stage.complete,stage.label]),[
+    [true,'Admin submitted'],[true,'Source approval not required'],[true,'Destination MIS verification not required'],[true,'Destination PM acceptance not required'],
+  ]);
+});
+
 test('audit details identify the full route, completed work, and next pending owner',()=>{
   const submitted={transferNo:'VT-12',transferDate:'2026-09-15',equipment:'V-12',door:'V-12',chassisNo:'CH-12',source:'Sasti OB',destination:'Majri OB',status:VEHICLE_TRANSFER_STATUS.SOURCE_APPROVAL,submittedBy:'MIS User'};
   assert.deepEqual(vehicleTransferWorkStatus(submitted),{completed:'MIS submitted by MIS User',pending:'Source PM release at Sasti OB'});
@@ -79,7 +90,10 @@ test('server and interface wire submission, both PM actions, audit, notification
   assert.match(server,/source-approval/);
   assert.match(server,/destination-verification/);
   assert.match(server,/destination-acceptance/);
-  assert.match(server,/action:'Submit vehicle transfer'/);
+  assert.match(server,/Only an Admin can transfer a vehicle directly to/);
+  assert.match(server,/Admin direct transfer to Chandrapur HO/);
+  assert.match(server,/directChandrapur\?VEHICLE_TRANSFER_STATUS\.COMPLETED/);
+  assert.match(server,/'Submit vehicle transfer'/);
   assert.match(server,/action:'Release vehicle from source'/);
   assert.match(server,/action:'Verify vehicle at destination'/);
   assert.match(server,/action:'Accept vehicle at destination'/);
@@ -96,6 +110,8 @@ test('server and interface wire submission, both PM actions, audit, notification
   assert.match(client,/PM vehicle transfer work queues/);
   assert.match(client,/Release Vehicle/);
   assert.match(client,/Accept Vehicle/);
+  assert.match(client,/Admin direct transfer to Chandrapur HO/);
+  assert.match(client,/Vehicle transferred directly to Chandrapur HO/);
   assert.match(client,/ExportMenu title=\{exportTitle\} columns=\{exportColumns\} rows=\{records\} label="Export" smartPrintItem=\{false\}/);
   assert.match(client,/Vehicle Master updated at/);
   assert.match(client,/SearchableSelect/);
