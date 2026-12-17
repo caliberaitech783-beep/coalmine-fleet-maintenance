@@ -126,7 +126,8 @@ import { indiaWorkflowDateTimeParts } from "./workflow-clock.mjs";
 import { watchVisibleMasterRefresh } from "./master-refresh.mjs";
 import { notifyRequestChange, watchRequestRefresh } from "./request-refresh.mjs";
 import {createFleetRetry} from "./fleet-retry.mjs";
-import { createDashboardRequestLoader, requestDateKey, requestEventDate, splitDashboardRequests } from "./dashboard-request-data.mjs";
+import { DASHBOARD_RETRY_DELAYS_MS, createDashboardRequestLoader, requestDateKey, requestEventDate, splitDashboardRequests } from "./dashboard-request-data.mjs";
+import { clearDashboardSavedCopies, createDashboardSavedCopy } from "./dashboard-saved-copy.mjs";
 import { BREAKDOWN_MASTER_RECENT_DAYS, recentBreakdownRows } from "./breakdown-master-window.mjs";
 import { lifecycleTimeMatches } from "./dashboard-lifecycle-time.mjs";
 import LifecycleTimeControls from "./lifecycle-time-controls.jsx";
@@ -451,7 +452,15 @@ const clearStoredSession = (expiredToken) => {
   currentEmployeeName = "";
   try { removeMatchingStoredSession(localStorage, expiredToken); } catch {}
   try { removeMatchingStoredSession(sessionStorage, expiredToken); } catch {}
+  // The Dashboard's saved request lists never outlive the session that saved them.
+  void clearDashboardSavedCopies();
 };
+// The Dashboard request list for a signed-in session: the live part polled, older history merged
+// in the background, automatic retries, and this login's saved copy shown on first open.
+const createSessionDashboardLoader = (session, onState) => createDashboardRequestLoader({
+  onState, history: true, retryDelays: DASHBOARD_RETRY_DELAYS_MS,
+  savedCopy: createDashboardSavedCopy(), savedCopyKey: String(session?.login || ""),
+});
 const recordUserActivity = ({module = "Application", action = "Use application", targetReference = "", reason = ""} = {}) => {
   if (!authToken) return;
   void fetch("/api/user-activity", {
@@ -1720,7 +1729,13 @@ function useDashboardEquipment() {
   return {records: sameSession ? records : [], scope: sameSession ? scope : null, shiftRecords: sameSession ? shiftRecords : [], breakdownCountChange: sameSession ? breakdownCountChange : null, loaded: sameSession && loaded, loadError: sameSession ? loadError : "", updatedAt: sameSession ? updatedAt : 0, retry: () => setLoadAttempt((attempt) => attempt + 1)};
 }
 
-function FleetDataState({ error = "", retry, className = "" }) {
+function FleetDataState({ error = "", retry, className = "", retrying = false }) {
+  // A load that is being retried automatically is still loading, not a failure to act on.
+  if (error && retrying) return <div className={`dashboard-fleet-data-state loading retrying${className ? ` ${className}` : ""}`} role="status" aria-live="polite" aria-busy="true">
+    <CaliberActivityMark size="small" />
+    <span className="dashboard-fleet-data-copy"><strong>Still loading fleet data</strong><small>The server is taking longer than usual. Retrying automatically…</small></span>
+    <button type="button" onClick={retry}><RotateCcw /> Retry now</button>
+  </div>;
   const failed = Boolean(error);
   return <div
     className={`dashboard-fleet-data-state${failed ? " error" : " loading"}${className ? ` ${className}` : ""}`}
@@ -2013,7 +2028,7 @@ function DashboardCardSearch({ cards, onSelect, close }) {
   </Modal>;
 }
 
-function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFleet = () => {}, requests: sourceRequests = [], requestsLoaded, requestsError = "", requestsUpdatedAt = 0, onRefreshRequests, theme = "light" }) {
+function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFleet = () => {}, requests: sourceRequests = [], requestsLoaded, requestsError = "", requestsUpdatedAt = 0, requestsRetrying = false, requestsHistoryPending = false, requestsSavedAt = 0, onRefreshRequests, theme = "light" }) {
   const [dashboardCategories] = useMasterRecords("Breakdown Category");
   const [selectedCategoryRepairType, setSelectedCategoryRepairType] = useState(DASHBOARD_REPAIR_TYPES[0]);
   const throughputFiltersRef = useRef(null);
@@ -2063,6 +2078,8 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
   const requests = useMemo(() => requestsVisibleToDashboard(requestRecords), [requestRecords]);
   const lmvFleet = lastVerified && lmvFeed.loaded ? {...lastVerified.lmv, retry: lmvFeed.retry} : lmvFeed;
   const equipmentLoadError = requestsError || fleetError;
+  // The fleet panels retry by themselves (fleet-retry.mjs), and so does the request list.
+  const equipmentRetrying = requestsError ? requestsRetrying : Boolean(fleetError);
   const retryEquipmentLoad = () => {
     if (!requestsLoaded || requestsError) void Promise.resolve().then(onRefreshRequests).catch(() => {});
     if (!equipmentVerified || fleetError) refreshFleet();
@@ -3028,12 +3045,16 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
   ].filter(Boolean);
   // The whole dashboard: PDF and Smart Print capture it as it is on screen; Excel has every section.
   const dashboardExportMenu = (className) => equipmentLoaded && <ExportMenu title="Fleet control dashboard" columns={dashboardKpiExportColumns} rows={dashboardExportRows} excelSheets={dashboardExcelSheets} className={className} label="Print/Export" dashboardPdf />;
-  const renderDashboardHeader = (inDialog = false) => <DashboardFilterBar inDialog={inDialog} bannerRef={inDialog ? undefined : dashboardBannerRef} collapsedAction={inDialog ? null : dashboardExportMenu("dashboard-banner-export")}><label><span>Region</span><select aria-label="Region" value={dashboardRegion} onChange={(event) => { setDashboardRegion(event.target.value); setDashboardSite("all"); }}><option value="all">{restrictToScope?"All assigned sites":"All regions"}</option>{availableRegions.map((region) => <option key={region.code} value={region.code}>{region.code}</option>)}</select></label>{<label className="mine-site-filter"><span>Site</span><select aria-label="Site" value={dashboardSite} onChange={(event) => setDashboardSite(event.target.value)}><option value="all">All {selectedRegion?.code || ""} sites</option>{selectedSites.map((site) => <option key={site} value={site}>{site}</option>)}</select></label>}<label className="mine-shift-filter"><span>Shift Master</span><select aria-label="Shift Master" value={dashboardShift} onChange={(event) => setDashboardShift(event.target.value)}><option value="all">All shifts</option>{dashboardShiftOptions.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label><label className="mine-date-filter"><span>From</span><DateInput aria-label="Dashboard from date" value={dashboardFrom} max={dashboardTo || todayKey} onChange={(event) => updateDashboardRange("from", event.target.value)} /></label><label className="mine-date-filter"><span>To</span><DateInput aria-label="Dashboard to date" value={dashboardTo} min={dashboardFrom || undefined} max={todayKey} onChange={(event) => updateDashboardRange("to", event.target.value)} /></label>{showOemBreakdowns && <label className="mine-oem-filter"><span>OEM</span><select aria-label="OEM" value={dashboardOem} onChange={(event) => filterOemChart(event.target.value)}><option value="all">All OEMs</option>{mainFleetOemChart.oems.map((oem) => <option key={oem.key} value={oem.key}>{oem.label}</option>)}</select></label>}<span className="mine-updated"><Activity /> {!equipmentLoaded ? (equipmentLoadError ? "Unavailable" : "Loading") : dashboardReconnecting ? "Reconnecting" : dashboardIsLive ? "Live" : "Filtered"} · {filteredDateLabel}{dashboardShift !== "all" ? ` · ${dashboardShiftLabel}` : ""}</span>{dashboardExportMenu("dashboard-export-trigger")}{inDialog && <button type="button" className="dashboard-export-trigger dashboard-filter-reset" onClick={resetOemFilters}>Reset filters</button>}</DashboardFilterBar>;
+  const renderDashboardHeader = (inDialog = false) => <DashboardFilterBar inDialog={inDialog} bannerRef={inDialog ? undefined : dashboardBannerRef} collapsedAction={inDialog ? null : dashboardExportMenu("dashboard-banner-export")}><label><span>Region</span><select aria-label="Region" value={dashboardRegion} onChange={(event) => { setDashboardRegion(event.target.value); setDashboardSite("all"); }}><option value="all">{restrictToScope?"All assigned sites":"All regions"}</option>{availableRegions.map((region) => <option key={region.code} value={region.code}>{region.code}</option>)}</select></label>{<label className="mine-site-filter"><span>Site</span><select aria-label="Site" value={dashboardSite} onChange={(event) => setDashboardSite(event.target.value)}><option value="all">All {selectedRegion?.code || ""} sites</option>{selectedSites.map((site) => <option key={site} value={site}>{site}</option>)}</select></label>}<label className="mine-shift-filter"><span>Shift Master</span><select aria-label="Shift Master" value={dashboardShift} onChange={(event) => setDashboardShift(event.target.value)}><option value="all">All shifts</option>{dashboardShiftOptions.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label><label className="mine-date-filter"><span>From</span><DateInput aria-label="Dashboard from date" value={dashboardFrom} max={dashboardTo || todayKey} onChange={(event) => updateDashboardRange("from", event.target.value)} /></label><label className="mine-date-filter"><span>To</span><DateInput aria-label="Dashboard to date" value={dashboardTo} min={dashboardFrom || undefined} max={todayKey} onChange={(event) => updateDashboardRange("to", event.target.value)} /></label>{showOemBreakdowns && <label className="mine-oem-filter"><span>OEM</span><select aria-label="OEM" value={dashboardOem} onChange={(event) => filterOemChart(event.target.value)}><option value="all">All OEMs</option>{mainFleetOemChart.oems.map((oem) => <option key={oem.key} value={oem.key}>{oem.label}</option>)}</select></label>}<span className="mine-updated"><Activity /> {!equipmentLoaded ? (equipmentLoadError && !equipmentRetrying ? "Unavailable" : equipmentLoadError ? "Retrying" : "Loading") : dashboardReconnecting ? "Reconnecting" : dashboardIsLive ? "Live" : "Filtered"} · {filteredDateLabel}{dashboardShift !== "all" ? ` · ${dashboardShiftLabel}` : ""}</span>{dashboardExportMenu("dashboard-export-trigger")}{inDialog && <button type="button" className="dashboard-export-trigger dashboard-filter-reset" onClick={resetOemFilters}>Reset filters</button>}</DashboardFilterBar>;
   return (
     <div className={`mine-dashboard ${theme === "dark" ? "mine-dashboard-night" : "mine-dashboard-day"}${showFleetBreakdowns ? " breakdown-dashboard-view" : ""}${showOemBreakdowns ? " mine-oem-view" : ""}`}>
       {renderDashboardHeader()}
       {cardSearchOpen && <DashboardCardSearch cards={dashboardSearchCards} onSelect={showDashboardCard} close={() => setCardSearchOpen(false)} />}
       {dashboardReconnecting && <ConnectionRecoveryNotice updatedAt={dashboardUpdatedAt} retry={() => { refreshFleet(); return onRefreshRequests?.(); }} />}
+      {!dashboardReconnecting && equipmentLoaded && (requestsSavedAt > 0 || requestsHistoryPending) && <p className="dashboard-data-progress" role="status" aria-live="polite">
+        <CaliberActivityMark size="small" />
+        <span>{requestsSavedAt > 0 ? `Showing the list saved on this device at ${formatDisplayDateTime(new Date(requestsSavedAt))} while the latest is confirmed.` : "Older closed requests (over 40 days) are still loading; All-time and older ranges will update when they arrive."}</span>
+      </p>}
       <section className="mine-dashboard-feature-row" aria-label="Fleet and repair overview">
         <article className={`mine-panel mine-fleet-region-chart${showFleetWatermark ? " watermarked" : ""} has-lmv-bars`} ref={fleetChartRef} data-mode={fleetChartMode} aria-label={`${showOemBreakdowns ? "OEM breakdown" : showFleetBreakdowns ? "Fleet with breakdowns" : "Total fleet"} by region and site graph`}>
           <header>
@@ -3073,7 +3094,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
               </section>)}</div>
             </div>
           </div>
-          <div className="mine-fleet-chart-x" aria-hidden="true">Region and site</div></>) : <FleetDataState error={equipmentLoadError} retry={retryEquipmentLoad} className="dashboard-fleet-chart-state" />}
+          <div className="mine-fleet-chart-x" aria-hidden="true">Region and site</div></>) : <FleetDataState error={equipmentLoadError} retrying={equipmentRetrying} retry={retryEquipmentLoad} className="dashboard-fleet-chart-state" />}
         </article>
 {equipmentLoaded && totalFleetSelection && <Modal className="dashboard-asset-modal" overlayClassName="dashboard-asset-overlay" title={combinedListTitle} close={()=>setTotalFleetSelection(null)}><DashboardRecordBrowser key={JSON.stringify(totalFleetSelection)} rows={totalFleetDetailRows(combinedListRows,liveBreakdowns)} classificationRequests={liveBreakdowns} showBreakdownCategory regions={assetDrilldownRegions} rowsAreScoped={true} title={combinedListTitle} initialSite={totalFleetSelection.site || ""} hideCurrentLocation={hideFleetChartLocation} hideEquipmentCategory={hideFleetChartCategory} onHourlyReport={["breakdown", "balance", "oem"].includes(totalFleetSelection.mode) ? () => setHourlyBreakdownVisible(true) : undefined} bdBalanceColumns={["breakdown", "balance", "oem"].includes(totalFleetSelection.mode)} ActionsTable={ActionsTable} Status={Status} formatDate={formatTwelveHourDateTime} RequestTimelineButton={RequestTimelineButton} timelineToken={authToken} Dialog={Modal} Remarks={MaintenanceRemarks} /></Modal>}
         {lmvSelection && lmvFleet.loaded && (!lmvSelection.today || equipmentLoaded) && <LmvFleetDialog key={JSON.stringify(lmvSelection)} selection={lmvSelection} records={lmvSelection.today ? todayLmvBreakdownRecords : visibleLmv} regions={fleetRegionInsights} close={()=>setLmvSelection(null)} Dialog={Modal} ReportSection={ReportSection} requests={liveBreakdowns} browserProps={{ActionsTable,Status,formatDate:formatTwelveHourDateTime,RequestTimelineButton,timelineToken:authToken,Dialog:Modal,Remarks:MaintenanceRemarks}} />}
@@ -3157,7 +3178,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
               </button>;
               }) : <div className="mine-empty">No sites are available for the selected dashboard scope.</div>}</div>
             </div>
-          </div> : <FleetDataState error={equipmentLoadError} retry={retryEquipmentLoad} className="dashboard-maintenance-availability-state" />}
+          </div> : <FleetDataState error={equipmentLoadError} retrying={equipmentRetrying} retry={retryEquipmentLoad} className="dashboard-maintenance-availability-state" />}
         </article>}
       </section>
       {!showOemBreakdowns && <section className="mine-dashboard-grid mine-dashboard-core">
@@ -3201,7 +3222,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
                 {fleetGroupPieSlices.length ? <><div className="mine-pie-chart-wrap"><svg className="mine-pie-chart" viewBox="0 0 42 42" aria-label={`${fleetGroupInsights.length} equipment groups`}>{fleetGroupPieSlices.map((slice) => <circle key={slice.key} className="mine-pie-slice" cx="21" cy="21" r="15.9155" pathLength="100" fill="none" stroke={slice.color} strokeWidth="7" strokeDasharray={`${slice.percent} ${100 - slice.percent}`} strokeDashoffset={-slice.start} onClick={() => openAssetDrilldown(slice.key)} role="button" tabIndex="0" onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") openAssetDrilldown(slice.key); }}><title>{slice.label}: {slice.total}</title></circle>)}</svg><span className="mine-pie-center"><b>{fleetGroupInsights.length}</b><small>Groups</small></span></div><div className="mine-pie-legend mine-group-pie-legend">{fleetGroupPieSlices.map((slice) => <button type="button" key={slice.key} onClick={() => openAssetDrilldown(slice.key)}><i style={{ background: slice.color }} /><span>{slice.label}</span><b>{slice.total.toLocaleString()}</b></button>)}</div></> : <p className="mine-empty">No equipment groups available</p>}
               </section>
             </>}
-          </div>:<FleetDataState error={equipmentLoadError} retry={retryEquipmentLoad} className="dashboard-fleet-command-state" />}
+          </div>:<FleetDataState error={equipmentLoadError} retrying={equipmentRetrying} retry={retryEquipmentLoad} className="dashboard-fleet-command-state" />}
         </article>
         <article {...cardAction("event:all", "Request Lifecycle")} className="mine-panel mine-request-lifecycle" aria-label="Opened, closed, verified and idle request trend">
           <header>
@@ -3236,7 +3257,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
                 <small {...listAction(`event:all:${day.date}`, `All lifecycle requests on ${formatDisplayDate(day.date)}`)}>{formatDisplayDate(day.date)}</small>
               </div>)}
             </div>
-          </div></>:<FleetDataState error={equipmentLoadError} retry={retryEquipmentLoad} className="dashboard-request-lifecycle-state" />}
+          </div></>:<FleetDataState error={equipmentLoadError} retrying={equipmentRetrying} retry={retryEquipmentLoad} className="dashboard-request-lifecycle-state" />}
         </article>
       </section>}
       {breakdownDetailSite && <Modal className="dashboard-breakdown-movement-modal" overlayClassName="dashboard-breakdown-movement-overlay" title={<><span className="dashboard-breakdown-site-title">{breakdownDetailSite}</span> · Day-wise BD Movement</>} close={() => setBreakdownDetailSite("")}><div className="dashboard-breakdown-movement-detail">
@@ -3298,7 +3319,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
         <header><div><span className="mine-eyebrow">Reliability intelligence</span><h2>Breakdown trend</h2><p>Recorded breakdown history</p></div><div className="mine-trend-controls"><label><MapPin /><select aria-label="Breakdown trend site" value={activeTrendSite} onChange={(event) => setBreakdownTrendSite(event.target.value)}><option value="all">All visible sites</option>{trendAvailableSites.map((site) => <option key={site} value={site}>{site}</option>)}</select></label>{dashboardShiftOptions.length > 0 && <label><span>Shift Master</span><select aria-label="Breakdown trend shift" value={dashboardShift} onChange={(event) => setDashboardShift(event.target.value)}><option value="all">All shifts</option>{dashboardShiftOptions.map((shift) => <option key={shift.key} value={shift.key}>{shift.label}</option>)}</select></label>}<label className="mine-trend-anchor"><span>From</span><DateInput aria-label="Breakdown trend from date" max={todayKey} value={breakdownTrendStartKey} onChange={(event) => updateBreakdownTrendRange("from", event.target.value)} /></label><label className="mine-trend-anchor"><span>To</span><DateInput aria-label="Breakdown trend to date" max={todayKey} value={breakdownTrendAnchorKey} onChange={(event) => updateBreakdownTrendRange("to", event.target.value)} /></label><div className="mine-trend-summary-row"><div className="mine-trend-period" role="group" aria-label="Breakdown trend period">{[7, 14, 30].map((days) => <button type="button" key={days} className={breakdownTrendPeriodDays === days ? "active" : ""} onClick={() => { setBreakdownTrendDays(days); setBreakdownTrendFrom(""); setBreakdownTrendRangeError(""); }}>{days}D</button>)}</div>{equipmentLoaded && breakdownTrend.length > 0 && <ExportMenu {...trendSectionTable()} className="mine-section-export" printSection />}<button type="button" className="mine-trend-view-all" onClick={() => openAssetDrilldown("trend:all")}>View all <ChevronRight /></button>{equipmentLoaded && <div className="mine-trend-summary"><article {...listAction("trend:all", "All recorded breakdown requests")}><span>Recorded</span><strong>{breakdownTrendTotal.toLocaleString()}</strong><small>{breakdownTrendPeriodDays} selected days</small></article><article {...listAction("trend:all", "Recorded requests for the daily baseline")}><span>Daily baseline</span><strong>{breakdownTrendAverage}</strong><small>Recorded per day</small></article></div>}</div></div>{breakdownTrendRangeError && <small role="alert">{breakdownTrendRangeError}</small>}</header>
         {equipmentLoaded?<div className="mine-breakdown-trend-body">
           <section className="mine-trend-visual"><div className="mine-trend-legend"><span {...listAction("trend:all", "All recorded breakdown requests")}><i className="actual" />Actual</span><b aria-label="Breakdown trend selected period">From: {formatDisplayDate(breakdownTrendStartKey)} · To: {formatDisplayDate(breakdownTrendAnchorKey)}</b></div><div className="mine-trend-chart" aria-label={`${breakdownTrendPeriodDays} day recorded breakdown chart`}><div className="mine-trend-chart-days" style={{ minWidth: `${Math.max(0, breakdownTrend.length * 26 - 4)}px` }}><div className="mine-trend-chart-grid" aria-hidden="true">{breakdownTrendScale.ticks.map((tick) => <i key={tick} style={{ bottom: `${tick / maxBreakdownTrend * 100}%` }} />)}</div>{breakdownTrend.map((day, index) => <div {...trendPointAction(`trend:${day.kind}:${day.date}`, `${formatDisplayDate(day.date)}: ${day.count} ${day.kind === "forecast" ? "forecast, open supporting records" : "recorded breakdown requests"}`)} className={`mine-trend-day ${day.kind}${day.anchor ? " anchor" : ""}`} key={`${day.kind}-${day.date}`} title={`${formatDisplayDate(day.date)}: ${day.count} ${day.kind === "forecast" ? "forecast" : "recorded"} breakdown${day.count === 1 ? "" : "s"}`}><span><i style={{ height: `${day.count / maxBreakdownTrend * 100}%` }}><b>{day.count}</b></i></span><small>{index === 0 || index === breakdownTrend.length - 1 || breakdownTrendPeriodDays <= 14 || index % 5 === 0 || day.anchor ? formatDisplayDate(day.date) : ""}</small></div>)}</div></div></section>
-        </div>:<FleetDataState error={equipmentLoadError} retry={retryEquipmentLoad} className="dashboard-breakdown-trend-state" />}
+        </div>:<FleetDataState error={equipmentLoadError} retrying={equipmentRetrying} retry={retryEquipmentLoad} className="dashboard-breakdown-trend-state" />}
       </section>
       <article {...cardAction("all", "Overall Fleet Performance")} className="mine-panel mine-fleet-performance" aria-label="Overall utilization and availability">
         <header><div><span className="mine-eyebrow">Fleet efficiency</span><h2>Overall Fleet Performance</h2><p>Utilization and operational availability at a glance</p></div><strong><Gauge />{equipmentLoaded?kpis.total.toLocaleString():"—"} fleet</strong></header>
@@ -3308,7 +3329,7 @@ function Dashboard({ goto = () => {}, gotoEquipment = () => {}, gotoBreakdownFle
             { key: "available", label: "Overall Availability", value: availabilityPercent, count: availableFleet, note: "On road + idle / total fleet", color: "#26956f" },
           ].map((gauge) => <button type="button" key={gauge.label} onClick={() => openAssetDrilldown(gauge.key)} style={{ "--gauge-angle": `${gauge.value * 2.7}deg`, "--gauge-color": gauge.color }}><span>{gauge.label}</span><div className="mine-radial-gauge"><strong>{gauge.value}%</strong><small>{gauge.count}/{kpis.total}</small></div><p>{gauge.note}</p><em>View details <ChevronRight /></em></button>)}</div>
           <div className="mine-performance-composition"><div><span>Fleet composition</span><b>{kpis.total.toLocaleString()} assets</b></div><div className="mine-performance-bar" aria-label={`${kpis.onRoad} utilized, ${kpis.idle} idle and ${Math.max(0, kpis.total - availableFleet)} unavailable`}><i {...listAction("onroad", "Utilized fleet records")} className="utilized" style={{ width: `${kpis.total ? (kpis.onRoad / kpis.total) * 100 : 0}%` }} /><i {...listAction("idle", "Idle fleet records")} className="idle" style={{ width: `${kpis.total ? (kpis.idle / kpis.total) * 100 : 0}%` }} /><i {...listAction("unavailable", "Unavailable fleet records")} className="unavailable" style={{ width: `${kpis.total ? (Math.max(0, kpis.total - availableFleet) / kpis.total) * 100 : 0}%` }} /></div><div className="mine-performance-legend"><span {...listAction("onroad", "Utilized fleet records")}><i className="utilized" />Utilized <b>{kpis.onRoad}</b></span><span {...listAction("idle", "Idle fleet records")}><i className="idle" />Idle <b>{kpis.idle}</b></span><span {...listAction("unavailable", "Unavailable fleet records")}><i className="unavailable" />Unavailable <b>{Math.max(0, kpis.total - availableFleet)}</b></span></div></div>
-        </div>:<FleetDataState error={equipmentLoadError} retry={retryEquipmentLoad} className="dashboard-fleet-performance-state" />}
+        </div>:<FleetDataState error={equipmentLoadError} retrying={equipmentRetrying} retry={retryEquipmentLoad} className="dashboard-fleet-performance-state" />}
       </article>
       </section>}
     </div>
@@ -11976,6 +11997,10 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
     ? (dashboardState.token===session?.token?dashboardState.error:"")
     : requestsError;
   const dashboardRequestsUpdatedAt=needsDedicatedDashboardFeed?dashboardState.updatedAt:requestsUpdatedAt;
+  const dedicatedDashboardCurrent=needsDedicatedDashboardFeed&&dashboardState.token===session?.token;
+  const dashboardRequestsRetrying=dedicatedDashboardCurrent&&dashboardState.retrying===true;
+  const dashboardRequestsHistoryPending=dedicatedDashboardCurrent&&dashboardState.historyPending===true;
+  const dashboardRequestsSavedAt=dedicatedDashboardCurrent?dashboardState.savedAt||0:0;
   const refreshDashboardRequests=()=>needsDedicatedDashboardFeed
     ? dashboardLoader.current?.load(session?.token||authToken)
     : onRefreshRequests?.();
@@ -12048,7 +12073,7 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
   useEffect(()=>{
     if (!needsDedicatedDashboardFeed) return undefined;
     if (!['dashboard','reports','profile'].includes(section)) return undefined;
-    const loader=createDashboardRequestLoader({onState:setDashboardState});
+    const loader=createSessionDashboardLoader(session,setDashboardState);
     dashboardLoader.current=loader;
     const stop=watchRequestRefresh(()=>loader.load(session?.token||authToken),{win:window,doc:document,initial:true});
     return()=>{stop();loader.cancel();dashboardLoader.current=null;};
@@ -12161,7 +12186,7 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
   return <div className={`normal${embedded ? " embedded-workspace" : ""}`} onPointerDown={isMaintenance ? preventTableAutoScroll : undefined}>
     {!embedded && <header><CaliberBrand className="logo" subtitle="Mobile user portal" /><nav className="normal-header-nav">{showDashboardMenu&&<button data-nav="dashboard" className={section === "dashboard" ? "active" : ""} onClick={() => setSection("dashboard")}><LayoutDashboard /> Dashboard</button>}{showDirectoryMenu&&<button data-nav="directory" className={section === "directory" ? "active" : ""} onClick={() => setSection("directory")}><BookOpen /> Directory (CD)</button>}{showRequestsMenu&&<button data-nav="requests" className={section === "profile" ? "active" : ""} onClick={() => setSection("profile")}><Wrench /> {isGeneral ? "Requests" : mobileRole}</button>}{showReportsMenu&&<button data-nav="reports" className={section === "reports" ? "active" : ""} onClick={() => setSection("reports")}><FileBarChart /> Reports</button>}{showTicketsMenu&&<button data-nav="tickets" className={section === "tickets" ? "active" : ""} onClick={() => setSection("tickets")}><Ticket /> Tickets</button>}{isMis&&<button data-nav="transfers" className={section === "transfers" ? "active" : ""} onClick={() => setSection("transfers")}><ArrowRightLeft /> Vehicle Transfer</button>}<button data-nav="hr" className={section === "hr-leave" ? "active" : ""} onClick={()=>setSection("hr-leave")}><Users/> HR</button><BdmsAssistant session={session} token={authToken} /><AnnouncementHistoryButton token={authToken} /></nav><HeaderClock className="normal-header-clock" /><div className="normal-header-actions">{!isGeneral&&<HelpTraining role={mobileRole} />}<NotificationBell session={session} onOpenEntry={(target) => {if(target?.kind==="cdir-update"){setDirectoryView("updates");setSection("directory");return;}if(target?.kind==="cdir-deletion"){setDirectoryView("deletions");setSection("directory");return;}if(target?.kind==="employee-transfer"){setDirectoryView("transfer");setSection("directory");return;}const ticket=target?.kind==="ticket"&&showTicketsMenu;const transfer=target?.kind==="transfer"&&isMis;if(ticket)setSection("tickets");else if(transfer)setSection("transfers");else if(showRequestsMenu&&canSeeRequestMenu("View requests")){setSection("profile");setTab("requests")}}} /><span className="normal-header-user"><b>{mobileRole}</b><small>{session?.name || "Mobile User"}</small></span><UserProfile session={session} role={mobileRole} location={assignedLocation} apiToken={authToken} /><ThemeToggle theme={theme} onToggle={toggleTheme} /><button onClick={logout} aria-label="Sign out" className="sign-out-button"><DoorExitIcon /><span className="sign-out-label">Sign out</span></button></div></header>}
     <main>
-      {!embedded&&section==="dashboard"&&showDashboardMenu&&<Dashboard requests={misDashboardRequests} requestsLoaded={dashboardRequestsReady} requestsError={dashboardRequestsError} requestsUpdatedAt={dashboardRequestsUpdatedAt} onRefreshRequests={refreshDashboardRequests} theme={theme} />}
+      {!embedded&&section==="dashboard"&&showDashboardMenu&&<Dashboard requests={misDashboardRequests} requestsLoaded={dashboardRequestsReady} requestsError={dashboardRequestsError} requestsUpdatedAt={dashboardRequestsUpdatedAt} requestsRetrying={dashboardRequestsRetrying} requestsHistoryPending={dashboardRequestsHistoryPending} requestsSavedAt={dashboardRequestsSavedAt} onRefreshRequests={refreshDashboardRequests} theme={theme} />}
       {!embedded&&section==="directory"&&showDirectoryMenu&&<CdirModule token={session?.token || authToken} ReportSection={ReportSection} initialView={directoryView} onViewChange={setDirectoryView}/>}
       {!embedded&&section==="reports"&&showReportsMenu&&<ReportsPage requests={isMaintenance ? requests : isMis ? misWorkspaceRequests : dashboardRequests} activeReportCategory={userReportCategory} setActiveReportCategory={setUserReportCategory} permissions={{...permissions, department: mobileRole}} session={session} />}
       {!embedded&&section==="tickets"&&showTicketsMenu&&<TicketPage session={session} />}
@@ -12532,13 +12557,14 @@ function App() {
   };
   const requestsLoaded = requestState.token === session?.token && requestState.loaded;
   const requestsError = requestState.token === session?.token ? requestState.error : "";
-  const dashboardRequestsLoaded = dashboardRequestState.token === session?.token && dashboardRequestState.loaded;
+  const dashboardRequestsCurrent = dashboardRequestState.token === session?.token;
+  const dashboardRequestsLoaded = dashboardRequestsCurrent && dashboardRequestState.loaded;
   const dashboardRequestsError = dashboardRequestState.token === session?.token ? dashboardRequestState.error : "";
   const refreshDashboardRequests = () => dashboardRequestLoader.current?.load(session?.token);
   const deferFullRequestLoad = session?.role === "super" && active === "Dashboard";
   useEffect(() => {
     if (!session?.token || session.role !== "super") return undefined;
-    const loader=createDashboardRequestLoader({onState:setDashboardRequestState});
+    const loader=createSessionDashboardLoader(session,setDashboardRequestState);
     dashboardRequestLoader.current=loader;
     const stop=watchRequestRefresh(()=>loader.load(session.token),{win:window,doc:document,initial:true});
     return()=>{stop();loader.cancel();if(dashboardRequestLoader.current===loader)dashboardRequestLoader.current=null;};
@@ -12719,7 +12745,7 @@ function App() {
   // not change the current page. Preserve the page element across those root
   // renders so opening navigation cannot rebuild a large dashboard or table.
   const adminPageContent = useMemo(() => renderedActive === "Dashboard" ? (
-    <Dashboard requestsLoaded={dashboardRequestsLoaded} goto={selectMenu} gotoEquipment={gotoEquipment} gotoBreakdownFleet={gotoBreakdownFleet} requests={dashboardRequestState.records} requestsError={dashboardRequestsError} requestsUpdatedAt={dashboardRequestState.updatedAt} onRefreshRequests={refreshDashboardRequests} theme={theme} />
+    <Dashboard requestsLoaded={dashboardRequestsLoaded} goto={selectMenu} gotoEquipment={gotoEquipment} gotoBreakdownFleet={gotoBreakdownFleet} requests={dashboardRequestState.records} requestsError={dashboardRequestsError} requestsUpdatedAt={dashboardRequestState.updatedAt} requestsRetrying={dashboardRequestsCurrent && dashboardRequestState.retrying === true} requestsHistoryPending={dashboardRequestsCurrent && dashboardRequestState.historyPending === true} requestsSavedAt={dashboardRequestsCurrent ? dashboardRequestState.savedAt || 0 : 0} onRefreshRequests={refreshDashboardRequests} theme={theme} />
   ) : renderedActive === "Stock Statement" ? (
     <StockStatement token={session?.token || authToken} ReportSection={ReportSection} />
   ) : renderedActive === "Purchase Order" ? (

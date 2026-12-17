@@ -10,7 +10,7 @@ test("MIS users and managers use location-scoped requests, TAT, and partitioned 
   assert.match(server,/if\(req\.session\.role==='normal'\)\{[\s\S]*scopedSite=userSiteScope\(operationalUser\)/);
   assert.equal(assignedUserSiteName({site:" ",location:"",currentLocation:"Sasti OB"}),"Sasti OB");
   assert.equal(assignedUserSiteName({site:"Majri OB",location:"Sasti OB"}),"Majri OB");
-  assert.match(source,/createDashboardRequestLoader\(\{onState:setDashboardState\}\)/);
+  assert.match(source,/createSessionDashboardLoader\(session,setDashboardState\)/);
   assert.match(source,/dashboardState\.token === session\?\.token && dashboardState\.loaded/);
   assert.match(source,/<Dashboard requests=\{misDashboardRequests\} requestsLoaded=\{dashboardRequestsReady\}/);
   assert.match(source,/loader\.cancel\(\)/);

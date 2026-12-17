@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {DASHBOARD_REQUEST_TIMEOUT_MS, createDashboardRequestLoader, requestDateKey, requestEventDate, splitDashboardRequests} from "../src/dashboard-request-data.mjs";
+import {DASHBOARD_REQUEST_TIMEOUT_MS, createDashboardRequestLoader, mergeDashboardRequestParts, requestDateKey, requestEventDate, splitDashboardRequests} from "../src/dashboard-request-data.mjs";
 
 const response = (body, {ok = true, status = 200, etag = ""} = {}) => ({ok, status, headers: {get: (name) => String(name).toLowerCase() === "etag" ? etag : null}, json: async () => body});
 const deferred = () => {
@@ -112,7 +112,7 @@ test("loader requests authenticated read-only dashboard scope and establishes a 
   const calls = [];
   const states = [];
   const loader = createDashboardRequestLoader({now: () => 123, onState: (value) => states.push(value), fetchImpl: async (...args) => { calls.push(args); return response([]); }});
-  assert.deepEqual(loader.getState(), {token: "", records: [], loaded: false, loading: false, error: "", updatedAt: 0});
+  assert.deepEqual(loader.getState(), {token: "", records: [], loaded: false, loading: false, error: "", updatedAt: 0, historyPending: false, retrying: false, savedAt: 0});
   const result = await loader.load("demo-token");
   assert.equal(calls[0][0], "/api/requests?scope=dashboard&t=123");
   assert.equal(calls[0][1].method, "GET");
@@ -120,7 +120,7 @@ test("loader requests authenticated read-only dashboard scope and establishes a 
   assert.equal(calls[0][1].headers.Authorization, "Bearer demo-token");
   assert.ok(calls[0][1].signal instanceof AbortSignal);
   assert.equal(states[0].loading, true);
-  assert.deepEqual(result, {token: "demo-token", records: [], loaded: true, loading: false, error: "", updatedAt: 123});
+  assert.deepEqual(result, {token: "demo-token", records: [], loaded: true, loading: false, error: "", updatedAt: 123, historyPending: false, retrying: false, savedAt: 0});
 });
 
 test("loader refuses absent authentication without fetching or treating it as an empty fleet", async () => {
@@ -294,4 +294,151 @@ test("an expired session with non-JSON error content also discards earlier priva
   assert.deepEqual(state.records, []);
   assert.equal(state.loaded, false);
   assert.ok(state.error);
+});
+
+// Since 17 Dec 2026: the live part, the older history merged in the background, automatic
+// retries and this login's saved copy (dashboard-request-feed.mjs, dashboard-saved-copy.mjs).
+const routed = (routes) => async (url, options) => {
+  const scope = new URL(url, "https://pulse.test").searchParams.get("scope");
+  return routes[scope](options);
+};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const manualTimers = () => {
+  const timers = new Map();
+  let next = 0;
+  return {
+    setTimer: (callback, ms) => { next += 1; timers.set(next, {callback, ms}); return next; },
+    clearTimer: (id) => { timers.delete(id); },
+    pending: () => [...timers.values()].map((timer) => timer.ms),
+    run: (ms) => { for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.callback(); } },
+  };
+};
+
+test("merging keeps the live copy of a request and the newest-first order", () => {
+  const live = [{ref: "B", createdAt: "2026-12-10 09:00:00", status: "Open"}, {ref: "OLD-OPEN", createdAt: "2025-01-01 09:00:00"}];
+  const history = [{ref: "B", createdAt: "2026-12-10 09:00:00", status: "Closed"}, {ref: "H1", createdAt: "2026-06-02 09:00:00"}, {ref: "H2", createdAt: "2026-06-01 09:00:00"}];
+  const merged = mergeDashboardRequestParts(live, history);
+  assert.deepEqual(merged.map((row) => row.ref), ["B", "H1", "H2", "OLD-OPEN"]);
+  assert.equal(merged[0].status, "Open");
+  assert.deepEqual(mergeDashboardRequestParts(live, []), live);
+});
+
+test("the live part alone makes the list ready; older history is merged when it arrives", async () => {
+  const history = deferred();
+  const states = [];
+  const calls = [];
+  const loader = createDashboardRequestLoader({history: true, onState: (state) => states.push(state), fetchImpl: routed({
+    dashboard: () => { calls.push("live"); return response([{ref: "LIVE", createdAt: "2026-12-16 10:00:00"}], {etag: '"live-1"'}); },
+    "dashboard-history": () => { calls.push("history"); return history.promise; },
+  })});
+  const ready = await loader.load("demo");
+  assert.equal(ready.loaded, true);
+  assert.equal(ready.historyPending, true);
+  assert.deepEqual(ready.records.map((row) => row.ref), ["LIVE"]);
+  assert.deepEqual(calls, ["live", "history"]);
+  history.resolve(response([{ref: "OLD", createdAt: "2026-05-01 10:00:00"}], {etag: '"history-1"'}));
+  await flush();
+  const merged = loader.getState();
+  assert.equal(merged.historyPending, false);
+  assert.deepEqual(merged.records.map((row) => row.ref), ["LIVE", "OLD"]);
+  // History is not fetched again on every poll.
+  await loader.load("demo");
+  assert.deepEqual(calls, ["live", "history", "live"]);
+});
+
+test("a failed history read never shows an error and is tried again later", async () => {
+  let time = 1_000;
+  let historyCalls = 0;
+  const loader = createDashboardRequestLoader({history: true, now: () => time, fetchImpl: routed({
+    dashboard: () => response([{ref: "LIVE"}]),
+    "dashboard-history": () => { historyCalls += 1; return response({error: "slow"}, {ok: false, status: 503}); },
+  })});
+  await loader.load("demo");
+  await flush();
+  assert.equal(loader.getState().error, "");
+  assert.equal(loader.getState().historyPending, true);
+  await loader.load("demo");
+  assert.equal(historyCalls, 1, "not retried on the very next poll");
+  time += 60_000;
+  await loader.load("demo");
+  await flush();
+  assert.equal(historyCalls, 2);
+});
+
+test("a failed live load retries by itself and the retry clears the error", async () => {
+  const timers = manualTimers();
+  let attempt = 0;
+  const loader = createDashboardRequestLoader({retryDelays: [3_000, 6_000], setTimer: timers.setTimer, clearTimer: timers.clearTimer, fetchImpl: async () => {
+    attempt += 1;
+    return attempt < 3 ? response({error: "Busy"}, {ok: false, status: 503}) : response([{ref: "BACK"}]);
+  }});
+  const failed = await loader.load("demo");
+  assert.equal(failed.retrying, true);
+  assert.equal(failed.error, "Busy");
+  assert.ok(timers.pending().includes(3_000));
+  timers.run(3_000);
+  await flush();
+  assert.ok(timers.pending().includes(6_000), "the next wait is longer");
+  timers.run(6_000);
+  await flush();
+  const state = loader.getState();
+  assert.equal(state.loaded, true);
+  assert.equal(state.error, "");
+  assert.equal(state.retrying, false);
+  assert.deepEqual(state.records, [{ref: "BACK"}]);
+});
+
+test("permission failures are not retried and discard the saved copy", async () => {
+  const removed = [];
+  const timers = manualTimers();
+  const loader = createDashboardRequestLoader({retryDelays: [3_000], setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+    savedCopy: {read: async () => null, write: async () => {}, remove: async (key) => { removed.push(key); }}, savedCopyKey: "maint",
+    fetchImpl: async () => response({error: "Access denied"}, {ok: false, status: 403})});
+  const state = await loader.load("demo");
+  await flush();
+  assert.equal(state.retrying, false);
+  assert.deepEqual(timers.pending().filter((ms) => ms === 3_000), []);
+  assert.deepEqual(removed, ["maint"]);
+});
+
+test("a saved copy is shown at once and confirmed by a 304 without downloading the list", async () => {
+  const states = [];
+  const sent = [];
+  const saved = {etag: '"live-9"', records: [{ref: "SAVED"}], updatedAt: 9_000};
+  const loader = createDashboardRequestLoader({now: () => 10_000, onState: (state) => states.push(state),
+    savedCopy: {read: async (key) => key === "maint" ? saved : null, write: async () => {}, remove: async () => {}}, savedCopyKey: "maint",
+    fetchImpl: async (_, options) => { sent.push(options.headers["If-None-Match"]); return {status: 304, headers: {get: () => null}}; }});
+  const state = await loader.load("demo");
+  const shown = states.find((value) => value.savedAt === 9_000);
+  assert.ok(shown, "the saved list was published before the server answered");
+  assert.deepEqual(shown.records, [{ref: "SAVED"}]);
+  assert.equal(shown.loaded, true);
+  assert.deepEqual(sent, ['"live-9"']);
+  assert.equal(state.savedAt, 0);
+  assert.equal(state.updatedAt, 10_000);
+  assert.deepEqual(state.records, [{ref: "SAVED"}]);
+});
+
+test("a saved copy over a day old is ignored, and a new list is saved for next time", async () => {
+  const writes = [];
+  const timers = manualTimers();
+  const day = 24 * 60 * 60_000;
+  const loader = createDashboardRequestLoader({now: () => 2 * day, setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+    savedCopy: {read: async () => ({etag: "", records: [{ref: "STALE"}], updatedAt: day - 1}), write: async (key, copy) => { writes.push([key, copy]); }, remove: async () => {}},
+    savedCopyKey: "maint", fetchImpl: async () => response([{ref: "FRESH"}], {etag: '"live-2"'})});
+  const state = await loader.load("demo");
+  assert.deepEqual(state.records, [{ref: "FRESH"}]);
+  assert.equal(state.savedAt, 0);
+  timers.run(0);
+  await flush();
+  assert.deepEqual(writes, [["maint", {etag: '"live-2"', records: [{ref: "FRESH"}], updatedAt: 2 * day}]]);
+});
+
+test("a timeout that will be retried says so", async () => {
+  const timers = manualTimers();
+  const loader = createDashboardRequestLoader({timeoutMs: 5, retryDelays: [3_000], setTimer: (callback, ms) => ms === 5 ? setTimeout(callback, ms) : timers.setTimer(callback, ms), clearTimer: (id) => { clearTimeout(id); timers.clearTimer(id); },
+    fetchImpl: async () => new Promise(() => {})});
+  const state = await loader.load("demo");
+  assert.match(state.error, /timed out\. Retrying automatically/);
+  assert.equal(state.retrying, true);
 });

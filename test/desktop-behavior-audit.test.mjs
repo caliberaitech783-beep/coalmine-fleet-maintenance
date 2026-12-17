@@ -23,7 +23,7 @@ test("same-count request updates refresh the operational dashboard data", () => 
   const normal = source.slice(source.indexOf("function Normal("), source.indexOf("function App("));
   const loader = readFileSync(new URL("../src/dashboard-request-data.mjs", import.meta.url), "utf8");
   const refresh = readFileSync(new URL("../src/request-refresh.mjs", import.meta.url), "utf8");
-  assert.match(normal, /createDashboardRequestLoader\(\{onState:setDashboardState\}\)/);
+  assert.match(normal, /createSessionDashboardLoader\(session,setDashboardState\)/);
   assert.match(normal, /watchRequestRefresh\(\(\)=>loader\.load/);
   assert.match(normal, /stop\(\);loader\.cancel\(\)/);
   assert.match(loader, /signal: controller\.signal/);

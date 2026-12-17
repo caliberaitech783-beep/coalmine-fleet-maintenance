@@ -10,7 +10,7 @@ test("only production starts a second site-wide dashboard feed", () => {
   const normal = client.slice(client.indexOf("function Normal("), client.indexOf("function App("));
   assert.match(requestLoader, /fetchImpl\(`\/api\/requests\?scope=dashboard&t=\$\{now\(\)\}`/);
   assert.match(requestLoader, /cache: "no-store"/);
-  assert.match(normal, /createDashboardRequestLoader\(\{onState:setDashboardState\}\)/);
+  assert.match(normal, /createSessionDashboardLoader\(session,setDashboardState\)/);
   assert.match(normal, /watchRequestRefresh\(\(\)=>loader\.load\(session\?\.token\|\|authToken\),\{win:window,doc:document,initial:true\}\)/);
   assert.match(normal, /const needsDedicatedDashboardFeed = !embedded && mobileRole === "Production User"/);
   assert.match(normal, /if \(!needsDedicatedDashboardFeed\) return undefined/);
@@ -23,7 +23,7 @@ test("only production starts a second site-wide dashboard feed", () => {
   assert.match(server, /const projection=dashboardScope\?dashboardRequestProjection:requestProjection/);
   assert.match(server, /dashboardRequestProjection=requestProjection/);
   assert.match(server, /assignedRole==='Production User'&&!dashboardScope/);
-  assert.match(client, /createDashboardRequestLoader\(\{onState:setDashboardRequestState\}\)/);
+  assert.match(client, /createSessionDashboardLoader\(session,setDashboardRequestState\)/);
   assert.match(client, /requests=\{dashboardRequestState\.records\}/);
   assert.match(client, /const deferFullRequestLoad = session\?\.role === "super" && active === "Dashboard"/);
 });

@@ -183,6 +183,7 @@ import {SHIFT_MASTER_DEFAULTS,normalizeShiftRecord,shiftIdentity} from './shift-
 import {requestShiftLabel} from './request-shift.mjs';
 import {REQUEST_CORRECTION_STATUS,REQUEST_CORRECTION_TYPES,canManagePendingCorrection,canDeletePendingCorrection,normalizeRequestCorrectionChanges,requestCorrectionChangedFields,requestCorrectionFields,requestCorrectionReviewRemarkError,requestCorrectionSnapshot,requestCorrectionAssignments,requestCorrectionTimelineFields,requestCorrectionType,requestCorrectionTypesForManagerRoles,requestCorrectionValidationError} from './request-correction-policy.mjs';
 import {jsonEntityTag,requestEtagMatches} from './response-etag.mjs';
+import {DASHBOARD_HISTORY_REFRESH_MS,dashboardRequestQuery} from './dashboard-request-feed.mjs';
 import {isRequestAlertSuppressedUser,isRequestLifecycleAlert} from './whatsapp-recipient-policy.mjs';
 
 const {Pool}=pg;
@@ -389,10 +390,52 @@ const fleetReadPool=protectDeletionPool(rawFleetReadPool);
 const fleetSnapshotLane=createSerialLane();
 function invalidateFleetSnapshots(){
   try{dashboardEquipmentSnapshot.invalidate();lmvFleetSnapshot.invalidate();}catch{}
+  // The live Dashboard request list too; its history part is checked on its own schedule.
+  try{dashboardRequestSnapshots.live.invalidate();}catch{}
 }
 // The notification LISTEN connection is held for the life of the process; it has a pool of its
 // own so it never takes one of the ten shared connections.
 const listenerPool=new Pool({connectionString:connectionString||undefined,ssl:databaseSsl,max:1,idleTimeoutMillis:0});
+// The Dashboard request list, answered from memory (dashboard-request-feed.mjs). Both parts build
+// on one lane of the dashboard pool, so their background reads hold one connection at most.
+const dashboardRequestLane=createSerialLane();
+async function readDashboardRequestPart(part,day){
+  const client=await dashboardReadPool.connect();
+  let broken=false;
+  try{
+    // History is a large read at most every 15 minutes, in the background; nobody waits on it,
+    // so it gets longer than the dashboard pool's 15-second statement limit.
+    if(part==='history')await client.query('SET statement_timeout TO 60000');
+    const {rows}=await client.query(dashboardRequestQuery(dashboardRequestProjection,part,day));
+    return await prepareDashboardRequests(rows,client);
+  }catch(error){
+    broken=true;
+    throw error;
+  }finally{
+    if(part==='history'&&!broken)await client.query('RESET statement_timeout').catch(()=>{broken=true;});
+    // A connection whose limit could not be restored is closed rather than handed to a poll.
+    client.release(broken||undefined);
+  }
+}
+const dashboardRequestSnapshots={
+  live:createLiveSnapshot({
+    name:'dashboard-requests-live',
+    lane:dashboardRequestLane,
+    readVersion:async()=>({day:indiaCountDayWindow().day,revisions:await currentDataRevisions(['request-feed','master-data'],dashboardReadPool)}),
+    build:(version)=>readDashboardRequestPart('live',version.day),
+  }),
+  history:createLiveSnapshot({
+    name:'dashboard-requests-history',
+    lane:dashboardRequestLane,
+    readVersion:async()=>({day:indiaCountDayWindow().day,revisions:await currentDataRevisions(['request-feed','master-data'],dashboardReadPool)}),
+    build:(version)=>readDashboardRequestPart('history',version.day),
+    // Closed requests older than the live window rarely change; a correction to one shows within
+    // this interval. Saves do not bring this check forward.
+    refreshMs:DASHBOARD_HISTORY_REFRESH_MS,
+    maxAgeMs:2*DASHBOARD_HISTORY_REFRESH_MS,
+    idleStopMs:2*DASHBOARD_HISTORY_REFRESH_MS,
+  }),
+};
 for(const [name,db] of [['operational',rawPool],['sign-in',rawAuthPool],['dashboard',rawDashboardReadPool],['fleet',rawFleetReadPool]])
   observeDatabaseQueries(db,{name,thresholdMs:slowRequestThresholdMs});
 
@@ -2878,7 +2921,7 @@ async function requireSession(req,res,next){
       const menu=req.path.startsWith('/api/tickets')?'Tickets'
         :req.path.startsWith('/api/report')?'Reports'
         :req.path==='/api/requests'&&req.method==='GET'
-          ?req.query.scope==='dashboard'?'Dashboard':req.query.scope==='reports'?'Reports':'Requests'
+          ?req.query.scope==='dashboard'||req.query.scope==='dashboard-history'?'Dashboard':req.query.scope==='reports'?'Reports':'Requests'
         :req.path.startsWith('/api/requests/')||req.path==='/api/oracle/driver'?'Requests':null;
       if(menu&&!generalUserCanAccessMenu(session,menu))return res.status(403).json({error:`You do not have access to ${menu}.`});
     }
@@ -3907,7 +3950,7 @@ app.get('/api/health',async(_req,res)=>{
       crmAdminLockPolicyPaused:ADMIN_LOCK_POLICY_PAUSED,
       oemEmailSchedule:{enabled:scheduledJobsEnabled,mailConfigured:ticketEmailConfiguration().configured,timeZone:'Asia/Kolkata',hour:17},
       cdirRosterRevision,
-      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs},
+      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs},
     });
   }catch(error){
     databaseReady=false;
@@ -6972,12 +7015,15 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
       if(!authorization)return res.status(401).json({error:'This user account no longer exists. Please sign in again.'});
       req.session={...req.session,...authorization.session};
     }
+    // scope=dashboard is the live part of the Dashboard list; scope=dashboard-history its older,
+    // closed part (dashboard-request-feed.mjs). Both carry the same authority.
+    const historyScope=req.query?.scope==='dashboard-history';
     const operationalRole=req.session.role==='normal'&&['Production User','Maintenance User','MIS User'].includes(req.session.assignedRole);
-    const generalDashboard=req.session.assignedRole==='General User'&&req.query.scope==='dashboard'&&req.session.permissions?.viewDashboardRequests===true;
+    const generalDashboard=req.session.assignedRole==='General User'&&(req.query.scope==='dashboard'||historyScope)&&req.session.permissions?.viewDashboardRequests===true;
     if(req.session.role!=='super'&&!operationalRole&&!generalDashboard&&req.session.permissions?.readRequests!==true)
       return res.status(403).json({error:'Your assigned role is not authorized to view maintenance requests.'});
     const requesterLogin=String(req.session.login||'').trim().toLowerCase();
-    const dashboardScope=req.query.scope==='dashboard';
+    const dashboardScope=req.query.scope==='dashboard'||historyScope;
     const projection=dashboardScope?dashboardRequestProjection:requestProjection.replace(/\(SELECT (.+?) FROM production_first_trip_acceptances pfta WHERE pfta\.request_reference=maintenance_requests\.reference\)/g,'$1');
     // The acceptance table has one row per reference. Join it once for the
     // four first-trip fields, exposing only columns unique to the request table.
@@ -6998,6 +7044,30 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
       const manager=await currentUserRecord(req.session,client);
       scopedManagerSites=managerReportScope({...manager,site:assignedUserSiteName(manager)}).sites;
     }
+    const siteVisible=(rows)=>scopedManagerSites!==null
+      ? rows.filter((row)=>reportScopeIncludesSite({sites:scopedManagerSites},row.site))
+      : scopedSite===null
+      ? rows
+      : scopedSite
+        ? rows.filter((row)=>reportScopeIncludesSite(scopedSite,row.site))
+        : [];
+    // The Dashboard list is answered from memory: no request-list read, revision read or rebuild
+    // happens inside the poll, so its latency no longer depends on the database queue.
+    if(dashboardScope&&typeof dashboardRequestSnapshots!=='undefined'&&typeof sendSharedFeedJson==='function'){
+      const part=historyScope?'history':'live';
+      const served=await dashboardRequestSnapshots[part].read();
+      const etag=privateVersionEtag(`requests-dashboard-${part}`,served.key,{
+        scopedSite,scopedManagerSites,role:req.session.role,assignedRole:req.session.assignedRole,permissions:req.session.permissions,
+      });
+      if(sendPrivateNotModified(req,res,etag))return;
+      res.set('X-Snapshot-Age-Ms',String(Math.max(0,Date.now()-served.builtAt)));
+      return await sendSharedFeedJson(req,res,sharedFeedResponses,{
+        source:served.value,
+        variant:JSON.stringify([`dashboard-${part}`,req.session.role,req.session.assignedRole,scopedSite,scopedManagerSites]),
+        build:()=>requestsVisibleToSession(siteVisible(served.value),req.session),
+        etag,setHeaders:setPrivateResponseHeaders,
+      });
+    }
     const revisions=typeof currentDataRevisions==='function'?await currentDataRevisions(['request-feed','master-data'],client):{};
     const etag=typeof privateVersionEtag==='function'?privateVersionEtag('requests',revisions,{
       dashboardScope,requesterLogin,scopedSite,scopedManagerSites,
@@ -7013,17 +7083,7 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
       return dashboardScope?prepareDashboardRequests(requestRows,client):attachDailyRemarks(requestRows,client);
     };
     const rows=ownRowsOnly?await readFeed():await requestFeedCache.read(readFeed,JSON.stringify(revisions),dashboardScope?'dashboard':'workflow');
-    const visiblePayload=()=>{
-      const siteVisibleRows=scopedManagerSites!==null
-        ? rows.filter((row)=>reportScopeIncludesSite({sites:scopedManagerSites},row.site))
-        : scopedSite===null
-        ? rows
-        : scopedSite
-          ? rows.filter((row)=>reportScopeIncludesSite(scopedSite,row.site))
-          : [];
-      const payload=requestsVisibleToSession(siteVisibleRows,req.session);
-      return payload;
-    };
+    const visiblePayload=()=>requestsVisibleToSession(siteVisible(rows),req.session);
     // The shared feed is filtered only by site scope and role, never by login, so every caller
     // of one variant is sent the same serialised and compressed body with their own ETag.
     if(!ownRowsOnly&&etag&&typeof sendSharedFeedJson==='function'&&typeof sharedFeedResponses!=='undefined'&&typeof setPrivateResponseHeaders==='function')
@@ -8533,6 +8593,7 @@ const dashboardEquipmentSnapshot=createLiveSnapshot({
   },
   build:buildDashboardEquipmentSnapshot,
 });
+
 
 app.get('/api/reports/master-data',requireSession,async(req,res,next)=>{
   try{
