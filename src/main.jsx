@@ -166,7 +166,6 @@ import { effectiveInfoPulseEtcTimestamp } from "../ai-feeder.mjs";
 import EtcCountdown from "./etc-countdown.jsx";
 import { etcCountdown, etcDisplayValue, etcRemainingSortValue, etcSortValue } from "./etc-countdown.mjs";
 import { recordBelongsToSite, recordsForSite } from "../site-location.mjs";
-import {dashboardVisibleRegions} from "../dashboard-site-visibility.mjs";
 import {
   findRequestEquipment,
   requestEquipmentDetails,
@@ -518,7 +517,7 @@ if (typeof window !== "undefined" && typeof window.fetch === "function" && !wind
     }
   };
 }
-const subsidiaryData = dashboardVisibleRegions(REGION_DATA);
+const subsidiaryData = REGION_DATA.map((region)=>({...region,sites:region.sites.filter((site)=>!recordBelongsToSite({site},'Lalpeth OC'))}));
 const nav = [
   ["Dashboard", LayoutDashboard],
   ["CD", BookOpen],
