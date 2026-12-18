@@ -8,6 +8,9 @@ export async function applySchemaMigration(pool,sql,repairs=[]) {
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout='2s'");
+    // Schema installation is one long statement run at startup; the shared pool's statement
+    // limit (database-statement-limit.mjs) is for requests, not for this.
+    await client.query("SET LOCAL statement_timeout='0'");
     await client.query('SELECT pg_advisory_xact_lock(783,1)');
     const exists=(await client.query("SELECT to_regclass('app_metadata') AS name")).rows[0]?.name;
     const installed=exists?(await client.query("SELECT value FROM app_metadata WHERE key='schema_fingerprint'")).rows[0]?.value:null;
