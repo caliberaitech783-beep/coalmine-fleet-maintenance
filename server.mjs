@@ -65,6 +65,7 @@ import {correctionErrorIsActionable,returnFailedCorrection,validateReturnedCorre
 import {currentBirthdayNames} from './info-pulse-birthdays.mjs';
 import compression from 'compression';
 import {observeDatabaseQueries,requestWorkDuration} from './database-performance.mjs';
+import {statementLimitOptions,statementTimeoutMs,withStatementTimeout} from './database-statement-limit.mjs';
 import {createNotificationFeed} from './notification-feed.mjs';
 import {formatDisplayDate,formatDisplayDateTime} from './date-time-format.mjs';
 import pg from 'pg';
@@ -338,12 +339,15 @@ const HIERARCHY_REPORT_SCHEDULE_SETTING_KEY='hierarchy_report_schedules';
 const AUDIT_REASON_HEADER='x-audit-reason';
 const AUDIT_DEVICE_ID_HEADER='x-bdms-device-id';
 
+// One slow statement must not hold a shared connection indefinitely (database-statement-limit.mjs).
+const databaseStatementTimeoutMs=statementTimeoutMs(process.env.DATABASE_STATEMENT_TIMEOUT_MS);
 const rawPool=new Pool({
   connectionString:connectionString||undefined,
   ssl:databaseSsl,
   max:10,
   idleTimeoutMillis:30000,
-  connectionTimeoutMillis:10000
+  connectionTimeoutMillis:10000,
+  ...statementLimitOptions(databaseStatementTimeoutMs),
 });
 const pool=protectDeletionPool(rawPool);
 // Sign-in must answer while the shared pool is busy. Pulse's own login, the MIS and HR sign-in
@@ -3950,7 +3954,7 @@ app.get('/api/health',async(_req,res)=>{
       crmAdminLockPolicyPaused:ADMIN_LOCK_POLICY_PAUSED,
       oemEmailSchedule:{enabled:scheduledJobsEnabled,mailConfigured:ticketEmailConfiguration().configured,timeZone:'Asia/Kolkata',hour:17},
       cdirRosterRevision,
-      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs},
+      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
     });
   }catch(error){
     databaseReady=false;
@@ -9499,15 +9503,17 @@ async function initializeDatabase(){
     });
     // Every authenticated request and every sign-in looks a user up by login. Without this index
     // each lookup read the whole Users & employees master. Built without blocking writes.
-    await pool.query("CREATE INDEX CONCURRENTLY IF NOT EXISTS users_login_lookup ON master_records ((lower(trim(record_data->>'login')))) WHERE master_name='Users & employees'")
+    // Index builds run once at startup with nobody waiting on them, so the pool's statement limit
+    // is lifted for them: a build cancelled part-way would leave an invalid index behind.
+    await withStatementTimeout(pool,0,client=>client.query("CREATE INDEX CONCURRENTLY IF NOT EXISTS users_login_lookup ON master_records ((lower(trim(record_data->>'login')))) WHERE master_name='Users & employees'"))
       .catch(error=>console.error('The login lookup index could not be created; lookups continue without it.',error.message));
     // The live LMV fleet read matches this predicate exactly. maintenance_requests_active_site_idx
     // cannot serve it: that index is partial on lower(trim(status))<>'closed', and the vehicle_idle
     // branch selects rows outside that predicate, so the planner fell back to a sequential scan of
     // the whole table on every dashboard refresh. Built without blocking writes.
-    await pool.query(`CREATE INDEX CONCURRENTLY IF NOT EXISTS maintenance_requests_live_fleet_idx
+    await withStatementTimeout(pool,0,client=>client.query(`CREATE INDEX CONCURRENTLY IF NOT EXISTS maintenance_requests_live_fleet_idx
       ON maintenance_requests (site)
-      WHERE archived_at IS NULL AND (lower(trim(status)) <> 'closed' OR vehicle_idle = TRUE)`)
+      WHERE archived_at IS NULL AND (lower(trim(status)) <> 'closed' OR vehicle_idle = TRUE)`))
       .catch(error=>console.error('The live fleet index could not be created; fleet reads continue without it.',error.message));
     await misSharedSignIn.initialize();
     await dieselSharedSignIn.initialize()
