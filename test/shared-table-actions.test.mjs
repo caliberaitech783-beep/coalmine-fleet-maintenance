@@ -72,6 +72,20 @@ test("shared exports retain scalar values rendered by rich cell components", () 
   assert.deepEqual(model.columns.map(column => column.value(dataRow)), ["Hydraulic hose leakage", "Hose replaced and tested"]);
 });
 
+test("shared exports retain the job reference shown by lifecycle buttons", () => {
+  const RequestTimelineButton = () => null;
+  const children = h(React.Fragment, {},
+    h("thead", {}, h("tr", {}, h("th", {}, "Job reference"), h("th", {}, "Days of BD"))),
+    h("tbody", {}, h("tr", {},
+      h("td", {}, h(RequestTimelineButton, {reference:"REQ-2026-0042"})),
+      h("td", {}, h(RequestTimelineButton, {reference:"REQ-2026-0042", label:"4d 22h 32m"})),
+    )),
+  );
+  const model = tableModel(children);
+  const dataRow = tableElements(tableElements(children)[1].props.children)[0];
+  assert.deepEqual(model.columns.map(column => column.value(dataRow)), ["REQ-2026-0042", "4d 22h 32m"]);
+});
+
 test("table filters and numeric sort operate on rendered values without mutating source order", () => {
   const {columns} = tableModel(headers);
   const rows = [row("a", "Alpha", 10), row("b", "Beta", 2), row("c", "", 1)];

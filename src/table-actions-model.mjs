@@ -36,7 +36,11 @@ function elementText(node) {
       if (typeof value === "string" || typeof value === "number") return String(value);
     }
   }
-  return node.props.label || "";
+  if (node.props.label) return node.props.label;
+  // Job reference cells render a lifecycle button that shows its reference prop; without this
+  // the column printed and exported blank.
+  const reference = typeof node.type !== "string" ? node.props.reference : undefined;
+  return typeof reference === "string" || typeof reference === "number" ? String(reference) : "";
 }
 
 export function tableCellText(node) {
