@@ -898,6 +898,8 @@ async function migrate(){
     );
     CREATE INDEX IF NOT EXISTS master_records_master_name_idx
       ON master_records (master_name, created_at DESC);
+    CREATE INDEX IF NOT EXISTS master_records_vehicle_transfer_reference_idx
+      ON master_records ((record_data->>'transferNo')) WHERE master_name='Vehicle transfers';
     ${EMPLOYEE_TRANSFER_SCHEMA}
     ${CDIR_DELETION_SCHEMA}
     ${CDIR_CHANGE_SCHEMA}
@@ -2896,6 +2898,7 @@ function sessionActivityDetails(req){
 }
 
 const recordSessionActivity = coalesceSessionActivity();
+const sessionActivityLane = createSerialLane();
 async function touchUserSessionActivity(req,session={}){
   // OTP review has its own durable history. Updating activity here would
   // invalidate the very cleanup/restore snapshot being authorized.
@@ -2903,7 +2906,7 @@ async function touchUserSessionActivity(req,session={}){
   const sessionId=auditClean(session.sessionId,80);
   if(!sessionId)return;
   const details=sessionActivityDetails(req);
-  await recordSessionActivity(sessionId, () => pool.query(`INSERT INTO user_session_activity
+  await recordSessionActivity(sessionId, () => sessionActivityLane(() => pool.query(`INSERT INTO user_session_activity
     (session_id,actor_login,actor_name,actor_role,started_at,last_seen_at,active_seconds,ip_address,device_id,user_agent)
     VALUES ($1,$2,$3,$4,COALESCE($5::timestamptz,NOW()),NOW(),0,$6,$7,$8)
     ON CONFLICT (session_id) DO UPDATE SET
@@ -2913,7 +2916,7 @@ async function touchUserSessionActivity(req,session={}){
     WHERE user_session_activity.last_seen_at<=NOW()-INTERVAL '5 seconds'`,[
       sessionId,auditClean(session.login,120),auditClean(session.name,160),auditRole(session),session.created_at||session.createdAt||null,
       details.ipAddress,details.deviceId,details.userAgent,
-    ]));
+    ])));
 }
 
 async function requireSession(req,res,next){
@@ -6629,6 +6632,7 @@ function scheduleMaintenanceReminderNotifications(now=Date.now()){
 }
 
 const waitForNotification=createNotificationFeed(listenerPool);
+const notificationReadLane=createSerialLane();
 app.get('/api/notifications',requireSession,async(req,res,next)=>{
   let subscription;
   res.set('Cache-Control','private, no-store');
@@ -6638,14 +6642,18 @@ app.get('/api/notifications',requireSession,async(req,res,next)=>{
     const login=String(req.session.login||'').trim().toLowerCase();
     // Subscribe before reading: an insert between the read and wait cannot be lost.
     if(req.query.wait==='1')subscription=await waitForNotification(login,res);
-    const read=async()=>{
-      const {rows}=await retryDatabaseRead(()=>pool.query(`SELECT n.id,n.ticket_reference AS "ticketReference",n.message,n.is_read AS "isRead",
+    const read=()=>notificationReadLane(async()=>{
+      if(res.destroyed)return [];
+      const {rows}=await retryDatabaseRead(()=>pool.query(`WITH recent AS MATERIALIZED (
+        SELECT id,ticket_reference,message,is_read,created_at FROM crm_notifications n
+        WHERE n.recipient_login=$1 ORDER BY created_at DESC,id DESC LIMIT 50
+      ) SELECT n.id,n.ticket_reference AS "ticketReference",n.message,n.is_read AS "isRead",
         COALESCE(NULLIF(r.site,''),t.site,transfer.record_data->>'destination',employee_transfer.record_data->>'destination',deletion_request.record_data->>'site',directory_update.record_data->>'site','') AS site,
         COALESCE(r.door_number,transfer.record_data->>'door',transfer.record_data->>'equipment','') AS door,
         COALESCE(r.requester_role,'') AS "requesterRole",
         COALESCE(t.category,CASE WHEN transfer.id IS NOT NULL THEN 'Vehicle transfer' WHEN employee_transfer.id IS NOT NULL THEN 'Employee transfer' WHEN deletion_request.id IS NOT NULL THEN 'C-Directory deletion' WHEN directory_update.id IS NOT NULL THEN 'Directory update' END,'') AS "ticketCategory",
         to_char(n.created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "createdAt"
-        FROM crm_notifications n
+        FROM recent n
         LEFT JOIN maintenance_requests r ON r.reference=n.ticket_reference
         LEFT JOIN crm_tickets t ON t.reference=n.ticket_reference
         LEFT JOIN master_records transfer ON transfer.master_name='Vehicle transfers'
@@ -6653,11 +6661,13 @@ app.get('/api/notifications',requireSession,async(req,res,next)=>{
         LEFT JOIN employee_transfers employee_transfer ON employee_transfer.record_data->>'transferNo'=n.ticket_reference
         LEFT JOIN cdir_deletion_requests deletion_request ON deletion_request.record_data->>'requestNo'=n.ticket_reference
         LEFT JOIN cdir_change_requests directory_update ON directory_update.record_data->>'requestNo'=n.ticket_reference
-        WHERE n.recipient_login=$1 ORDER BY n.created_at DESC,n.id DESC LIMIT 50`,[login]));
+        ORDER BY n.created_at DESC,n.id DESC LIMIT 50`,[login]));
       return rows;
-    };
+    });
     let rows=await read();
     if(subscription&&rows.map((row)=>String(row.id)).join(',')===String(req.query.known||'')){
+      // Waiting for a notification consumes no operational connection or gate slot.
+      req.releaseBackgroundPoll?.();
       const waitStarted=performance.now();
       await subscription.promise;
       req.notificationWaitMs=performance.now()-waitStarted;

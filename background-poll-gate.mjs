@@ -4,6 +4,7 @@ const backgroundPollPaths = new Set([
   '/api/remote-assistance/current',
   '/api/session-messages',
   '/api/announcements/pending',
+  '/api/notifications',
 ]);
 
 export function createBackgroundPollGate({concurrency = 3} = {}) {
@@ -24,6 +25,7 @@ export function createBackgroundPollGate({concurrency = 3} = {}) {
       };
       item.res.once('finish', release);
       item.res.once('close', release);
+      item.req.releaseBackgroundPoll = release;
       item.next();
     }
   }
@@ -31,7 +33,7 @@ export function createBackgroundPollGate({concurrency = 3} = {}) {
   return {
     middleware(req, res, next) {
       if (req.method !== 'GET' || !backgroundPollPaths.has(req.path)) return next();
-      const item = {res, next};
+      const item = {req, res, next};
       queued.push(item);
       res.once('close', () => {
         const index = queued.indexOf(item);

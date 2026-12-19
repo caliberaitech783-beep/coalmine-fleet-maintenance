@@ -12652,19 +12652,25 @@ function App() {
         return saved;
       };
       let response;
+      let responseText;
+      const controller = new AbortController();
+      const timeout = payload.acceptRequest === true ? window.setTimeout(() => controller.abort(), 35_000) : null;
       try {
         response = await fetch(action === "reopen-breakdown" ? `/api/requests/${encodeURIComponent(reference)}/reopen-breakdown` : endpoint, {
           method: "PATCH",
+          signal: controller.signal,
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.token || authToken}` },
           body: JSON.stringify(payload),
         });
+        responseText = await response.text();
       } catch (error) {
-        if (!isNetworkFailure(error)) throw error;
+        if (!controller.signal.aborted && !isNetworkFailure(error)) throw error;
         const confirmed = await confirmUncertainWrite();
         if (confirmed) return acceptConfirmedWrite(confirmed);
         throw new Error(requestWriteConnectionMessage(before, action));
+      } finally {
+        window.clearTimeout(timeout);
       }
-      const responseText = await response.text();
       let saved = {};
       try { saved = responseText ? JSON.parse(responseText) : {}; } catch {}
       if (!response.ok) {

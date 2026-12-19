@@ -27,3 +27,20 @@ test('a burst of background polls leaves user writes and other routes free to ru
   for(const {res} of polls.slice(1))res.emit('finish');
   assert.deepEqual(gate.stats,{slots:3,active:0,waiting:0});
 });
+
+test('notification long polls release their slot before waiting for an event',()=>{
+  const gate=createBackgroundPollGate({concurrency:1});
+  const first={method:'GET',path:'/api/notifications'};
+  const firstRes=new EventEmitter();
+  const secondRes=new EventEmitter();
+  let secondStarted=false;
+  gate.middleware(first,firstRes,()=>{});
+  gate.middleware({method:'GET',path:'/api/notifications'},secondRes,()=>{secondStarted=true;});
+  assert.equal(secondStarted,false);
+  first.releaseBackgroundPoll();
+  assert.equal(secondStarted,true);
+  firstRes.emit('finish');
+  assert.equal(gate.stats.active,1);
+  secondRes.emit('close');
+  assert.equal(gate.stats.active,0);
+});
