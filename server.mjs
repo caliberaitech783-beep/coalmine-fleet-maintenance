@@ -2898,6 +2898,7 @@ function sessionActivityDetails(req){
 }
 
 const recordSessionActivity = coalesceSessionActivity();
+// Limit activity bookkeeping to one operational connection at a time during login bursts.
 const sessionActivityLane = createSerialLane();
 async function touchUserSessionActivity(req,session={}){
   // OTP review has its own durable history. Updating activity here would

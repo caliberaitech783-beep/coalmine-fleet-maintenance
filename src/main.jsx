@@ -12654,7 +12654,7 @@ function App() {
       let response;
       let responseText;
       const controller = new AbortController();
-      const timeout = payload.acceptRequest === true ? window.setTimeout(() => controller.abort(), 35_000) : null;
+      const timeout = payload.acceptRequest === true ? setTimeout(() => controller.abort(), 35_000) : null;
       try {
         response = await fetch(action === "reopen-breakdown" ? `/api/requests/${encodeURIComponent(reference)}/reopen-breakdown` : endpoint, {
           method: "PATCH",
@@ -12669,7 +12669,7 @@ function App() {
         if (confirmed) return acceptConfirmedWrite(confirmed);
         throw new Error(requestWriteConnectionMessage(before, action));
       } finally {
-        window.clearTimeout(timeout);
+        if (timeout !== null) clearTimeout(timeout);
       }
       let saved = {};
       try { saved = responseText ? JSON.parse(responseText) : {}; } catch {}
