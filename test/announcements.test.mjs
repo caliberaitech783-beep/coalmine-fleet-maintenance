@@ -61,7 +61,7 @@ test('pending announcements exclude withdrawn ones, ones already closed by this 
   assert.match(pending, /a\.withdrawn_at IS NULL AND a\.created_at>NOW\(\)-make_interval\(days => \$2::int\)/);
   assert.match(pending, /NOT EXISTS \(SELECT 1 FROM announcement_acknowledgements k WHERE k\.announcement_id=a\.id AND k\.reader_key=ANY\(\$1::text\[\]\)\)/);
   assert.match(pending, /\[announcementReaderKeys\(req\.session\),ANNOUNCEMENT_ACTIVE_DAYS\]/);
-  assert.match(pending, /req\.audit=false;/, 'the 3-second poll is not written to the audit trail');
+  assert.match(pending, /req\.audit=false;/, 'the poll is not written to the audit trail');
   const acknowledge = routeOf("app.patch('/api/announcements/:announcementId/acknowledge',");
   assert.match(acknowledge, /ON CONFLICT DO NOTHING/, 'closing twice is harmless');
   assert.match(acknowledge, /withdrawn_at IS NULL/, 'a withdrawn announcement cannot be acknowledged');
@@ -73,7 +73,7 @@ test('pending announcements exclude withdrawn ones, ones already closed by this 
 test('the shared popup polls announcements with direct messages and stays until the user closes it', () => {
   const inbox = source.slice(source.indexOf('function SessionMessageInbox('), source.indexOf('function UserSessionsPage('));
   assert.match(inbox, /fetch\('\/api\/session-messages',\{cache:'no-store',signal:controller\.signal,headers\}\),\n\s+fetch\('\/api\/announcements\/pending',\{cache:'no-store',signal:controller\.signal,headers\}\),/);
-  assert.match(inbox, /const stopPolling=startVisiblePoll\(load,3000,\{suspendImmediately:mobileTablePageSize\(\)>0\}\);/, 'uses the polling helper initial load and online resume, with hidden mobile tabs suspended');
+  assert.match(inbox, /const stopPolling=startVisiblePoll\(load,15000,\{suspendImmediately:true\}\);/, 'uses the polling helper initial load and online resume, with hidden tabs suspended');
   assert.match(inbox, /\.map\(\(item\)=>\(\{\.\.\.item,kind:'message'\}\)\),\n\s+\.\.\.\(Array\.isArray\(announcementResult\.announcements\)/, 'direct messages come first');
   assert.match(inbox, /const isAnnouncement=current\.kind==='announcement';/);
   assert.match(inbox, /isAnnouncement\?`\/api\/announcements\/\$\{encodeURIComponent\(current\.id\)\}\/acknowledge`:`\/api\/session-messages\/\$\{encodeURIComponent\(current\.id\)\}\/dismiss`/);

@@ -18,7 +18,7 @@ test('database revisions let unchanged private feeds finish before their large t
     ["app.get('/api/info-pulse'",'FROM maintenance_requests WHERE archived_at IS NULL ORDER BY created_at DESC'],
     ["app.get('/api/requests'",'const readFeed=async'],
     ["app.get('/api/dashboard/equipment'","WHERE master_name='Equipment master'"],
-    ["app.get('/api/masters'",'const {rows}=requestedMasters.length'],
+    ["app.get('/api/masters'",'const readRows=()=>requestedMasters.length'],
   ]){
     const route=server.slice(server.indexOf(start),server.indexOf('\napp.',server.indexOf(start)+1));
     assert.ok(route.indexOf('sendPrivateNotModified(req,res,etag)')<route.indexOf(query),start);

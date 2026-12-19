@@ -96,6 +96,7 @@ import {PRODUCTION_FIRST_TRIP_ROLLOUT_LABEL,isProductionFirstTripRequired} from 
 import {createFeedCache,requestFeedWriteInvalidates} from './request-feed-cache.mjs';
 import {createSharedFeedResponses,sendSharedFeedJson} from './shared-feed-response.mjs';
 import {createBackgroundJobQueue} from './background-job-queue.mjs';
+import {createBackgroundPollGate} from './background-poll-gate.mjs';
 import {validComplaintMedia} from './complaint-media.mjs';
 import {accessAllows,ensureDirectoryMenuAccess,managerRoleSelection,masterAccessAllows,normalizeAdminLevel} from './admin-access.mjs';
 import {CDIR_CASCADES,CDIR_MASTERS,CDIR_MASTER_NAMES,CDIR_UNIQUE_KEYS,cdirCaps,cdirDirectoryFromMasters,cdirEmployeeError,cdirMastersFromDirectory,cdirNormalizeRecord,isCdirMaster} from './cdir-masters.mjs';
@@ -481,6 +482,8 @@ function selectDashboardReadPool(req,res,next){
   next();
 }
 app.use(selectDashboardReadPool);
+const backgroundPollGate=createBackgroundPollGate();
+app.use(backgroundPollGate.middleware);
 let databaseReady=false;
 let cdirRosterRevision=null;
 let databaseError='Database initialization is pending.';
@@ -3180,12 +3183,13 @@ app.delete('/api/saved-reports/:reportId',requireSession,async(req,res,next)=>{
 
 app.get('/api/remote-assistance/current',requireSession,async(req,res,next)=>{
   try{
-    await expireRemoteAssistanceSessions();
+    // The read and the remote command/event routes enforce expiry. The
+    // background cleanup maintains the stored history without an UPDATE on every poll.
     const {rows}=await pool.query(`SELECT id,status,access_level AS "accessLevel",reason,duration_minutes AS "durationMinutes",
       requester_login AS "requesterLogin",requester_name AS "requesterName",target_login AS "targetLogin",target_name AS "targetName",
       requested_at AS "requestedAt",responded_at AS "respondedAt",started_at AS "startedAt",expires_at AS "expiresAt"
       FROM remote_assistance_sessions
-      WHERE target_session_public_id=$1 AND status=ANY($2::text[])
+      WHERE target_session_public_id=$1 AND status=ANY($2::text[]) AND expires_at>NOW()
       ORDER BY requested_at DESC LIMIT 1`,[req.session.sessionId,REMOTE_ASSISTANCE_LIVE_STATUSES]);
     req.audit=false;
     res.set('Cache-Control','no-store');
@@ -3954,7 +3958,7 @@ app.get('/api/health',async(_req,res)=>{
       crmAdminLockPolicyPaused:ADMIN_LOCK_POLICY_PAUSED,
       oemEmailSchedule:{enabled:scheduledJobsEnabled,mailConfigured:ticketEmailConfiguration().configured,timeZone:'Asia/Kolkata',hour:17},
       cdirRosterRevision,
-      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
+      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},backgroundPolls:backgroundPollGate.stats,masterReadCache:masterReadCache.stats,fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
     });
   }catch(error){
     databaseReady=false;
@@ -8700,9 +8704,17 @@ app.get('/api/masters',requireSession,async(req,res,next)=>{
       managerScope,role:req.session.role,assignedRole:req.session.assignedRole,permissions:req.session.permissions,
     }):'';
     if(etag&&typeof sendPrivateNotModified==='function'&&sendPrivateNotModified(req,res,etag))return;
-    const {rows}=requestedMasters.length
-      ?await pool.query('SELECT id, master_name, record_data FROM master_records WHERE master_name = ANY($1::text[]) ORDER BY created_at ASC',[requestedMasters])
-      :await pool.query('SELECT id, master_name, record_data FROM master_records ORDER BY created_at ASC');
+    const readRows=()=>requestedMasters.length
+      ?pool.query('SELECT id, master_name, record_data FROM master_records WHERE master_name = ANY($1::text[]) ORDER BY created_at ASC',[requestedMasters])
+      :pool.query('SELECT id, master_name, record_data FROM master_records ORDER BY created_at ASC');
+    // Reuse the raw rows of the same committed master revision. Authorization
+    // and site/role filtering below still run for each request. Only fixed,
+    // frequently requested datasets use cache keys, bounding retained copies.
+    const commonMasterNames=['Equipment master','LMV master','Repair type master','Breakdown Category','Breakdown Sub-Category','Delayed Reason'];
+    const cacheable=requestedMasters.length===1&&commonMasterNames.includes(requestedMasters[0]);
+    const {rows}=cacheable&&revisions['master-data']!==undefined&&typeof masterReadCache!=='undefined'
+      ?await masterReadCache.read(readRows,JSON.stringify(revisions),`master-api:${requestedMasters[0]}`)
+      :await readRows();
     const grouped={},privilegesByUsername=new Map();
     for(const row of rows){
       if(req.session.role==='super'){

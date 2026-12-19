@@ -61,14 +61,32 @@ test("live feeds keep their cadence and reminders stay off the notification requ
   const server=fs.readFileSync(new URL("../server.mjs",import.meta.url),"utf8");
   const main=fs.readFileSync(new URL("../src/main.jsx",import.meta.url),"utf8");
   const assist=fs.readFileSync(new URL("../src/remote-assistance.jsx",import.meta.url),"utf8");
-  assert.match(main,/startVisiblePoll\(load,3000,\{suspendImmediately:mobileTablePageSize\(\)>0\}\)/);
+  assert.match(main,/startVisiblePoll\(load,15000,\{suspendImmediately:true\}\)/);
   assert.match(assist,/const ASSISTANCE_POLL_MS=2000;/);
-  assert.match(assist,/startVisiblePoll\(poll,ASSISTANCE_POLL_MS,\{keepPolling:\(\)=>Boolean\(assistanceRef\.current\)\}\)/);
+  assert.match(assist,/const IDLE_ASSISTANCE_POLL_MS=15000;/);
+  assert.match(assist,/startVisiblePoll\(poll,\(\)=>assistanceRef\.current\?ASSISTANCE_POLL_MS:IDLE_ASSISTANCE_POLL_MS/);
   const route=server.slice(server.indexOf("app.get('/api/notifications',"),server.indexOf("app.get('/api/notifications/:id/target'"));
   assert.match(route,/scheduleMaintenanceReminderNotifications\(\);/);
   assert.doesNotMatch(route,/await createMaintenanceReminderNotifications/);
   assert.match(server,/SELECT \* FROM unnest\(\$1::text\[\],\$2::text\[\],\$3::text\[\],\$4::text\[\]\)/);
   assert.match(server,/app\.use\('\/app-assets',express\.static\(path\.join\(staticRoot,'app-assets'\),\{immutable:true,maxAge:'1y'\}\)\);[\s\S]*?app\.use\('\/app-assets',[\s\S]*?res\.set\('Cache-Control','no-store'\);[\s\S]*?res\.status\(404\)[\s\S]*?app\.use\(express\.static\(staticRoot\)\);/);
+});
+
+test('idle assistance polls slowly and active assistance immediately returns to its live cadence',async()=>{
+  const page=fakePage();let active=false,calls=0;
+  const stop=startVisiblePoll(async()=>{calls++;active=calls===2},()=>active?2000:15000,
+    {...page,keepPolling:()=>active,suspendImmediately:true});
+  await settle();
+  assert.equal([...page.timers.values()][0].ms,15000);
+  await page.runTimers();await settle();
+  assert.equal([...page.timers.values()][0].ms,2000);
+  page.doc.visibilityState='hidden';page.fire('visibilitychange');
+  await page.runTimers();await settle();
+  assert.equal(calls,3);
+  assert.equal(page.timers.size,0);
+  page.doc.visibilityState='visible';page.fire('visibilitychange');await settle();
+  assert.equal(calls,4);
+  stop();
 });
 
 test('mobile suspension cancels a pending poll and resumes once without overlap', async () => {

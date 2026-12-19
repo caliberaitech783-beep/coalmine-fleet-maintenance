@@ -7,6 +7,7 @@ import "./remote-assistance.css";
 import {startVisiblePoll} from "./visible-poll.mjs";
 
 const ASSISTANCE_POLL_MS=2000;
+const IDLE_ASSISTANCE_POLL_MS=15000;
 const COMMAND_POLL_MS=700;
 
 async function assistanceJson(url,{token,method="GET",body,signal}={}){
@@ -115,11 +116,16 @@ export function RemoteAssistanceAgent({session}){
     const poll=async()=>{
       try{
         const result=await assistanceJson("/api/remote-assistance/current",{token:session.token,signal:controller.signal});
-        if(!controller.signal.aborted)setAssistance(result.assistance||null);
+        if(!controller.signal.aborted){
+          assistanceRef.current=result.assistance||null;
+          setAssistance(assistanceRef.current);
+        }
       }catch(pollError){if(pollError.name!=="AbortError"&&pollError.status!==401)console.warn("Remote assistance check failed.",pollError);}
     };
     // An open assistance session keeps its status live even in a background tab.
-    const stopPolling=startVisiblePoll(poll,ASSISTANCE_POLL_MS,{keepPolling:()=>Boolean(assistanceRef.current)});
+    const stopPolling=startVisiblePoll(poll,()=>assistanceRef.current?ASSISTANCE_POLL_MS:IDLE_ASSISTANCE_POLL_MS,{
+      keepPolling:()=>Boolean(assistanceRef.current),suspendImmediately:true,
+    });
     return()=>{controller.abort();stopPolling();};
   },[session?.token]);
   useEffect(()=>{

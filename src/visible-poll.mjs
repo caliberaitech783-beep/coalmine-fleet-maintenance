@@ -25,7 +25,10 @@ export function startVisiblePoll(run, intervalMs, {
       running = false;
       if (!stopped) {
         if (queued) { queued = false; void tick(); }
-        else if (visible() || keepPolling()) timer = win.setTimeout(tick, intervalMs);
+        else if (visible() || keepPolling()) {
+          const delay = typeof intervalMs === "function" ? intervalMs() : intervalMs;
+          timer = win.setTimeout(tick, delay);
+        }
       }
     }
   };

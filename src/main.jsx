@@ -7694,7 +7694,7 @@ function SessionMessageInbox({session}) {
         });
       }catch(loadError){if(loadError.name!=='AbortError')console.warn('Session message check failed.',loadError);}
     };
-    const stopPolling=startVisiblePoll(load,3000,{suspendImmediately:mobileTablePageSize()>0});
+    const stopPolling=startVisiblePoll(load,15000,{suspendImmediately:true});
     return()=>{controller.abort();stopPolling();};
   },[session?.token]);
   const current=messages[0];
@@ -12567,9 +12567,14 @@ function App() {
     if (!session?.token || session.role !== "super") return undefined;
     const loader=createSessionDashboardLoader(session,setDashboardRequestState);
     dashboardRequestLoader.current=loader;
-    const stop=watchRequestRefresh(()=>loader.load(session.token),{win:window,doc:document,initial:true});
-    return()=>{stop();loader.cancel();if(dashboardRequestLoader.current===loader)dashboardRequestLoader.current=null;};
+    return()=>{loader.cancel();if(dashboardRequestLoader.current===loader)dashboardRequestLoader.current=null;};
   },[session?.token,session?.role]);
+  useEffect(() => {
+    const loader=dashboardRequestLoader.current;
+    if (!loader || active !== "Dashboard") return undefined;
+    const stop=watchRequestRefresh(()=>loader.load(session.token),{win:window,doc:document,initial:true});
+    return()=>{stop();loader.cancel();};
+  },[session?.token,session?.role,active]);
   useEffect(() => {
     requestResponseCache.current = {token: session?.token || "", etag: ""};
     setRequestState({ token: session?.token || "", loaded: false, error: "", updatedAt: 0 });
