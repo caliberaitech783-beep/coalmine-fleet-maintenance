@@ -87,6 +87,21 @@ test('demo seeding is durable, idempotent and touches no maintenance requests',a
   assert.deepEqual(writes.at(-1).args,[LMV_DEMO_SEED]);
 });
 
+test('LMV breakdowns resolve the request form door alongside legacy IDs and registrations',()=>{
+  const asset={fleetSource:'LMV master',equipmentName:'LMV12 - MH34AB1234',door:'9988',registrationNumber:'MH34AB1234',currentLocation:'Mine'};
+  const request={equipmentGroup:'LMV',site:'Mine',status:'Accepted',door:asset.equipmentName,oemResponsibility:'OEM'};
+  const rows=lmvFleetSnapshot([asset],[request,{...request,door:asset.door}]);
+  assert.equal(lmvCounts(rows).breakdown,1);
+  assert.equal(lmvCounts(rows).oem,1);
+  assert.equal(lmvRowsForMode(rows,'breakdown')[0].door,asset.door);
+  for(const door of [asset.equipmentName,asset.door,asset.registrationNumber]){
+    assert.equal(lmvCounts(lmvFleetSnapshot([asset],[{...request,door}])).breakdown,1);
+  }
+  assert.equal(lmvCounts(lmvFleetSnapshot([asset],[{...request,site:'Elsewhere'}])).breakdown,0);
+  assert.equal(lmvCounts(lmvFleetSnapshot([asset,{...asset,door:'9999'}],[request])).unknown,2);
+  assert.equal(lmvCounts(lmvFleetSnapshot([{...asset,chassisNo:'CH1'}],[{...request,chassis:'CH2'}])).unknown,1);
+});
+
 test('live LMVs follow open, running, idle and closed requests with explicit OEM precedence',()=>{
   const records=[{id:1,door:'REAL-1',currentLocation:'Sasti OC',chassisNo:'CH-1'}];
   const request={ref:'R1',door:'REAL-1',site:'Sasti OC',chassis:'CH-1',status:'In progress',oemResponsibility:'OEM'};

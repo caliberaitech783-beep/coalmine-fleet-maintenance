@@ -1,5 +1,5 @@
 import {canonicalSiteName, equipmentSiteName} from './site-location.mjs';
-import {isLmvRequest} from './fleet-registry.mjs';
+import {isLmvAsset,isLmvRequest} from './fleet-registry.mjs';
 import {isIdleVehicleRequest} from './request-idle.mjs';
 import {requestMeterReadings} from './request-equipment.mjs';
 import {equipmentDoorNumber} from './equipment-door.mjs';
@@ -68,7 +68,10 @@ const doorIdentityValues = (record = {}) => [
   record.door,
   record.reg,
   record.registration,
-].map(identityValue).filter(Boolean);
+  // LMV requests use the displayed master door, which can differ from the
+  // imported Oracle ID. Keep both so older requests still resolve.
+  ...(isLmvAsset(record) ? [equipmentDoorNumber(record), record.registrationNumber] : []),
+].map(identityValue).filter(value => value && !missingIdentityValues.has(value));
 const overlaps = (left, right) => left.some((value) => right.includes(value));
 
 function fleetIdentity(record = {}) {
