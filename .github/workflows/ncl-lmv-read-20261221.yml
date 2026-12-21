@@ -8,7 +8,7 @@ permissions:
   id-token: write
 jobs:
   count:
-    if: github.run_attempt == 1 && github.event.before == '6072c4e5b9f1b0af895efc1af0689591ca01bffd'
+    if: github.run_attempt <= 3 && github.event.before == '166720bc232cd45848b4e77d4692869832a09e91'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -48,8 +48,8 @@ jobs:
           if(error.code!=='MODULE_NOT_FOUND')throw error;
           probeStage='existing dependencies';
           const existing=createRequire('/tmp/caliber-telegram-readiness/package.json');
-          for(let i=0;i<10&&!pg;i++){
-          try{pg=existing('pg');}catch(e){if(i===9)throw e;await new Promise(r=>setTimeout(r,2500))}
+          for(let i=0;i<14&&!pg;i++){
+          try{pg=existing('pg');}catch(e){if(i===13)throw e;await new Promise(r=>setTimeout(r,2500))}
           }
           }
           probeStage='database';
