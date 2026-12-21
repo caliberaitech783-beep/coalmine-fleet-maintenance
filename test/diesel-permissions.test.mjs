@@ -48,10 +48,32 @@ test('Diesel-only form saves a role while retaining existing roles and menu sele
 test('Diesel menus can be narrowed to modules, reports, masters and pages, and older menu-only accounts keep every part', async () => {
   const {normalizedDieselSelection, expandedDieselSelection, toggleDieselSelection, DIESEL_MENU_PARTS} = await import('../diesel-permissions.mjs');
   assert.deepEqual(normalizedDieselSelection('All entries | All entries › Purchase order | Bogus'), ['All entries', 'All entries › Purchase order']);
-  assert.equal(expandedDieselSelection('All entries').length, 1 + DIESEL_MENU_PARTS['All entries'].length);
+  assert.equal(expandedDieselSelection('All entries').filter(key => !/ › (Create|Edit|Delete)$/.test(key)).length, 1 + DIESEL_MENU_PARTS['All entries'].length);
   let picked = toggleDieselSelection(expandedDieselSelection('All entries'), 'All entries › Payment advice', false);
   assert.ok(picked.includes('All entries') && !picked.includes('All entries › Payment advice'));
   for (const part of DIESEL_MENU_PARTS['All entries']) picked = toggleDieselSelection(picked, 'All entries › ' + part, false);
   assert.deepEqual(picked, [], 'unticking the last module unticks its menu');
   assert.deepEqual(toggleDieselSelection([], 'Reports › Ledger', true), ['Reports', 'Reports › Ledger']);
+});
+test('Diesel modules and masters take Create, Edit and Delete; older selections show every action ticked', async () => {
+  const {expandedDieselSelection, toggleDieselSelection, normalizedDieselSelection} = await import('../diesel-permissions.mjs');
+  const po = 'All entries › Purchase order';
+  assert.ok(expandedDieselSelection('All entries').includes(po + ' › Delete'));
+  assert.deepEqual(normalizedDieselSelection(po + ' › Create | Reports › Ledger › Create'), [po + ' › Create'], 'reports take no actions');
+  let picked = toggleDieselSelection([], po + ' › Edit', true);
+  assert.deepEqual(picked, ['All entries', po, po + ' › Edit']);
+  picked = toggleDieselSelection(picked, po, false);
+  assert.deepEqual(picked, [], 'unticking View unticks its actions and the empty menu');
+});
+test('rights templates follow the approvals sheet', async () => {
+  const {DIESEL_RIGHTS_TEMPLATES} = await import('../diesel-permissions.mjs');
+  const of = name => DIESEL_RIGHTS_TEMPLATES.find(row => row.name.startsWith(name)).keys;
+  const operator = of('Site operator'), indent = 'All entries › Diesel indent';
+  assert.ok(operator.includes(indent + ' › Create') && !operator.includes(indent + ' › Edit'));
+  assert.ok(operator.includes('All entries › Purchase order') && !operator.includes('All entries › Purchase order › Create'), 'sites view purchase orders only');
+  assert.ok(!operator.includes('All entries › Payment advice'));
+  assert.ok(of('Suraj Morey').includes('All entries › Voucher › Delete'));
+  assert.ok(of('Pratik Bisen').includes('Master › Rate Master › Edit'));
+  assert.ok(of('Pratik Bisen').includes('All entries › Delivery / Diversion Schedule › Create'), 'delivery schedules may be made by hand');
+  assert.ok(!of('Naresh Pittalwar').includes('All entries › Payment advice › Edit'));
 });
