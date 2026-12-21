@@ -21,9 +21,12 @@ const SITE_ALIASES = new Map([
   ["jayant ob ii", "jayant ob"],
   ["dudhichua west", "dudhichua ob"],
   ["dudhichua west ob", "dudhichua ob"],
+  ["dhudhichua west ob", "dudhichua ob"],
+  ["dudhichua ob west", "dudhichua ob"],
   // Legacy C-Dir spelling: keep West and East as separate site identities.
   ["dudhicua west ob", "dudhichua ob"],
   ["dudhichua east", "dudhichua east ob"],
+  ["dudhichua ob east", "dudhichua east ob"],
   ["dudhicua east ob", "dudhichua east ob"],
 ]);
 
@@ -50,6 +53,8 @@ function normalizeSiteName(text) {
     .toLowerCase()
     .replace(/\(\s*2nd\s*\)/g, " 2nd")
     .replace(/[^a-z0-9]+/g, " ")
+    // NCL master imports may spell the OC/OB suffix with periods.
+    .replace(/^(jayant|dudhichua(?: east| west)?) o [bc]\b/, "$1 ob")
     // Preserve stable site identity while accepting the renamed OC labels.
     .replace(/\boc\b/g, "ob")
     .trim()

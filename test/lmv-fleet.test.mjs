@@ -154,6 +154,22 @@ test('LMV authorization and all fleet reads use the protected fleet lane',async(
   assert.match(server,/req\.path==='\/api\/lmv-fleet'/);
 });
 
+test('NCL LMV breakdowns reconcile across site spellings without mixing East, West or WCL',async()=>{
+  const sites=['Jayant OC','Dudhichua OC','Dudhichua East OC','Sasti OC'];
+  const records=['Jayant O.C.','Dhudhichua West OC','Dudhichua OB East','Sasti OC']
+    .map((currentLocation,i)=>({currentLocation,door:'LMV-'+i,group:'LMV'}));
+  const requests=sites.map((site,i)=>({site,door:records[i].door,equipmentGroup:'LMV',status:'Open'}));
+  const authorization={session:{role:'super',permissions:{adminLevel:'Manager'}},user:{managerRegion:'NCL'}};
+  const {data}=await setupApi({authorization,records,requests}).run();
+  assert.equal(lmvCounts(data.records).total,3);
+  assert.equal(lmvSummaryRows(data.records).find(row=>row.name==='NCL total').breakdown,3);
+  for(const [i,site] of sites.slice(0,3).entries()){
+    const scoped=await setupApi({authorization:{session:{role:'normal',assignedRole:'MIS User'},user:{site}},records,requests}).run();
+    assert.equal(scoped.data.records.length,1);
+    assert.deepEqual(lmvRowsForMode(scoped.data.records,'breakdown').map(row=>row.door),[records[i].door]);
+  }
+});
+
 test('LMV API uses current authorization and limits records to assigned sites',async()=>{
   const api=setupApi({authorization:{session:{role:'normal',assignedRole:'MIS User'},user:{site:'Majri OC'}}});
   const res=await api.run();
