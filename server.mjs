@@ -29,6 +29,7 @@ import {bdmsEffectiveReport} from './telegram-bdms-period.mjs';
 import {summarizeUserSessions} from './user-session-summary.mjs';
 import {registerMisSharedSignIn,pulseSsoSessionCookie} from './mis-shared-signin.mjs';
 import {registerDieselSharedSignIn} from './diesel-shared-signin.mjs';
+import {createDieselAccessReader,dieselAccessManaged} from './diesel-permissions.mjs';
 import {createDieselEmployeeReader} from './diesel-employee-link.mjs';
 import {DIESEL_FEED_MASTERS,createErpDriverReader,dieselMasterFeed} from './diesel-master-feed.mjs';
 import {DIESEL_BLOCKING_STATUSES,dieselBreakdownFeed,dieselBreakdownQuery} from './diesel-breakdown-feed.mjs';
@@ -1779,6 +1780,7 @@ const misSharedSignIn=registerMisSharedSignIn(app,{pool,sessionStore,requireSess
 const dieselSharedSignIn=registerDieselSharedSignIn(app,{
   pool:authPool,requireSession,readSession,checkLocation:signInLocationGuard,
   readEmployee:createDieselEmployeeReader(authPool),
+  readAccess:createDieselAccessReader(authPool),
   onSignOut:token=>caliberOneSignIn.endPulseSignIn(token),
   secret:process.env.DIESEL_SSO_CLIENT_SECRET,
   enabled:process.env.DIESEL_SSO_ENABLED,
@@ -8775,6 +8777,7 @@ app.post('/api/masters/:master',requireSuper,async(req,res,next)=>{
     const records=Array.isArray(req.body)?req.body:[req.body];
     if(master==='Users & employees'&&records.some(r=>r?.misAccess||r?.misPassword)&&!['Admin','Super Admin'].includes(req.session?.permissions?.adminLevel))return res.status(403).json({error:'Only administrators can assign MIS credentials and access.'});
     if(master==='Users & employees'&&records.some(record=>hrAccessManagementRequested(record))&&!['Admin','Super Admin'].includes(req.session?.permissions?.adminLevel))return res.status(403).json({error:'Only administrators can assign HR access.'});
+    if(master==='Users & employees'&&records.some(dieselAccessManaged)&&!['Admin','Super Admin'].includes(req.session?.permissions?.adminLevel))return res.status(403).json({error:'Only administrators can assign Diesel access.'});
     if(!master||!records.length||records.some(record=>!record||typeof record!=='object'||Array.isArray(record)))
       return res.status(400).json({error:'A master name and one or more records are required.'});
     if(master==='Repair type master'&&records.some(record=>!isRepairType(record.repairType)))return res.status(400).json({error:'Use Preventive, Breakdown, Accidental, WGM or Scheduled.'});
@@ -9047,6 +9050,7 @@ app.put('/api/masters/:master/:id',requireSuper,async(req,res,next)=>{
       if((record.misAccess||record.misPassword||previousRecord.misAccess)&&!['Admin','Super Admin'].includes(req.session?.permissions?.adminLevel))return res.status(403).json({error:'Only administrators can manage MIS access.'});
       storedRecord=prepareMisCredentials(storedRecord,previousRecord);
       if(hrAccessManagementRequested(record,previousRecord)&&!['Admin','Super Admin'].includes(req.session?.permissions?.adminLevel))return res.status(403).json({error:'Only administrators can manage HR access.'});
+      if((dieselAccessManaged(record)||dieselAccessManaged(previousRecord))&&!['Admin','Super Admin'].includes(req.session?.permissions?.adminLevel))return res.status(403).json({error:'Only administrators can manage Diesel access.'});
       storedRecord=prepareHrCredentials(storedRecord,previousRecord);
       const trialError=hrTrialAccessError(storedRecord);
       if(trialError)return res.status(400).json({error:trialError});

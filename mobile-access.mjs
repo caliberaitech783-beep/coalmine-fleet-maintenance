@@ -99,6 +99,7 @@ export function loginRecordCandidates(rows = [], username = "") {
 }
 
 export function resolveMobileAccess({ user = {}, privilege = {}, portal, selectedRole } = {}) {
+  if(user.userType === 'Diesel Application User')return {sessionRole:'normal',userType:permissionEnabled(user.dieselAccess)&&portal!=='accounts'?'Diesel Application User':'',assignedRole:'Diesel Application User',permissions:{readRequests:false,viewAllRequests:false,createRequests:false,editRequests:false,deleteRequests:false,closeRequests:false,verifyRequests:false,viewEquipment:false,viewRepairTypes:false,desktopUserMenuAccess:[],mobileUserMenuAccess:[]}};
   const roles=assignedUserRoles(user);
   if(portal==='accounts') {
     if(!hasAccountRole(user))return {sessionRole:'normal',userType:'',assignedRole:'',permissions:{}};

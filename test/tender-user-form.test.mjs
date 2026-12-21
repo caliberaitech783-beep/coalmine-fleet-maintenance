@@ -1,5 +1,7 @@
 import {MIS_APPLICATION_URL,MIS_PERMISSION_OPTIONS,MIS_ALL_PERMISSIONS,normalizedMisSelection,misAccessEnabled} from '../mis-permissions.mjs';
 import {HR_APPLICATION_URL,HR_PERMISSION_OPTIONS,HR_ALL_PERMISSIONS,normalizedHrSelection,hrAccessEnabled} from '../hr-permissions.mjs';
+import {DIESEL_ALL_PERMISSIONS,DIESEL_PERMISSION_OPTIONS,dieselAccessEnabled,normalizedDieselSelection} from '../diesel-permissions.mjs';
+import {dieselStart} from '../src/diesel-handoff.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -15,11 +17,29 @@ const source=readFileSync(new URL('../src/main.jsx',import.meta.url),'utf8');
 const selectedAccessValues=(record,key,fallback)=>String(Object.hasOwn(record,key)?record[key]:record[fallback]||'').split(/\s*\|\s*/).filter(Boolean);
 const bindings={HR_APPLICATION_URL,HR_PERMISSION_OPTIONS,HR_ALL_PERMISSIONS,normalizedHrSelection,hrAccessEnabled,MIS_APPLICATION_URL,MIS_PERMISSION_OPTIONS,MIS_ALL_PERMISSIONS,normalizedMisSelection,misAccessEnabled,React,useState,useRef,useEffect,TENDER_ALL_PERMISSIONS,TENDER_PERMISSION_OPTIONS,normalizedTenderSelection,assignedUserRoles,accountPrivileges,ADMIN_TAB_OPTIONS,ADMIN_SUBMENU_OPTIONS,managerRoleSelection,managerRegionSelection,displaySiteSelection,sitesForManagerRegions,displaySiteName,MANAGER_REGION_OPTIONS,userPermissionOptions,retainedHiddenPermissions,selectedAccessValues,privilegeSelectionValue:value=>value,isCheckedValue:value=>value===true||value==='true',mobileAccessKey:key=>'mobile'+key[0].toUpperCase()+key.slice(1),mobileUserRoleOptions:['Production User','Maintenance User','MIS User','General User','Account User','Tender User'],mobileRoleAuthority:{'Tender User':'Tender access'},userAuthorityOptions:['Admin','Manager'],managerRoleOptions:[],operationalDefaultMenuOptions:['Requests','Tickets','CD'],operationalMenuOptions:['Requests','Tickets','CD'],GENERAL_USER_ROLE:'General User',GENERAL_USER_MENU_OPTIONS:['Requests','Tickets','CD'],operationalRequestOptions:{},userMenuOptionLabel:value=>value,navigationLabel:value=>value,ShieldCheck:()=>null,UserSiteFields:()=>null,UserPrivilegeFields:()=>null};
 bindings.HrTrialAccessFields=()=>null;
+const dieselSource=readFileSync(new URL('../src/diesel-application-access.jsx',import.meta.url),'utf8').replace(/^import[^\n]*\n/gm,'').replace('export function','function');
+const {code:dieselCompiled}=await transformWithOxc(dieselSource,'diesel-access.jsx',{jsx:{runtime:'classic'}});
+bindings.DieselApplicationAccessFields=new Function('React','useState','dieselStart','DIESEL_ALL_PERMISSIONS','DIESEL_PERMISSION_OPTIONS','dieselAccessEnabled','normalizedDieselSelection',dieselCompiled+';return DieselApplicationAccessFields;')(React,useState,dieselStart,DIESEL_ALL_PERMISSIONS,DIESEL_PERMISSION_OPTIONS,dieselAccessEnabled,normalizedDieselSelection);
 const functions=source.slice(source.indexOf('function AccessSelectAll('),source.indexOf('function applyUserRoleDefaults('));
 const {code:compiled}=await transformWithOxc(functions,'tender-user-fields.jsx',{jsx:{runtime:'classic'}});
 const Component=new Function(...Object.keys(bindings),compiled+';return UserTypeAccessFields;')(...Object.values(bindings));
 function render(record){return renderToStaticMarkup(React.createElement(Component,{record}));}
 function checked(html,field,value){return (html.match(/<input[^>]*>/g)||[]).some(tag=>(!field||tag.includes(`name="${field}"`))&&tag.includes(`value="${value.replaceAll('&','&amp;')}"`)&&tag.includes('checked=""'));}
+
+test('Diesel tab retains separate views, explicit empty selections, and the existing account role',()=>{
+ const html=render({userType:'Diesel Application User',userGroup:'Diesel Application User',dieselAccess:true,dieselDesktopAccess:'Dashboard | Master Data',dieselMobileAccess:''});
+ assert.match(html,/role="tab"[^>]*aria-selected="true"[^>]*>Diesel</);
+ assert.match(html,/name="userType" value="Diesel Application User"/);
+ assert.match(html,/name="dieselAccess"[^>]*checked/);
+ assert.ok(checked(html,'dieselDesktopAccess','Dashboard'));
+ assert.ok(checked(html,'dieselDesktopAccess','Master Data'));
+ assert.ok(!checked(html,'dieselDesktopAccess','Administration'));
+ assert.ok(!checked(html,'dieselMobileAccess','Dashboard'));
+ const existing=render({id:'existing',userType:'Super Admin',adminLevel:'Admin'});
+ assert.match(existing,/name="userType" value="Super Admin"/);
+ assert.match(existing,/name="dieselAccess"[^>]*checked/);
+ for(const permission of DIESEL_ALL_PERMISSIONS)assert.ok(checked(existing,'dieselDesktopAccess',permission));
+});
 test('Tender User renders inside the existing Team User and both menu sections',()=>{
  const html=render({userType:'Mobile User',userGroup:'Tender User',userRoles:'Tender User'});
  assert.ok(html.includes('Team User'));assert.ok(checked(html,null,'Tender User'));
