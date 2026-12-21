@@ -20,6 +20,8 @@ import {DieselSharedSignIn} from './diesel-shared-signin.jsx';
 import {CaliberOneSignIn} from './caliber-one-signin.jsx';
 import {hrBack, isHrLogin, isMisContinue} from './caliber-one-handoff.mjs';
 import {isDieselLogin} from './diesel-handoff.mjs';
+import {DieselApplicationAccessFields} from './diesel-application-access.jsx';
+import {dieselAccessEnabled} from '../diesel-permissions.mjs';
 import { compressImageDataUrl, readBlobDataUrl, AUDIO_MAX_BYTES } from "../media-policy.mjs";
 import {reportPortalTarget,sameReportView} from './report-portal-target.mjs';
 import BdmsAssistant from './bdms-assistant.jsx';
@@ -3681,6 +3683,7 @@ const userAuthorityOptions = ["Admin", "Manager"];
 const managerRoleOptions = ["Project Manager", "Production Manager", "Maintenance Manager", "MIS Manager"];
 const persistedUserTypeOptions = ["Mobile User", "Super Admin"];
 const userPrivilegeFields = [
+  ["dieselAccess","Diesel application access","checkbox"],["dieselDesktopAccess","Diesel desktop menus","multi-checkbox"],["dieselMobileAccess","Diesel mobile menus","multi-checkbox"],
   ["hrAccess","HR portal access","checkbox"],["hrDesktopAccess","HR desktop menus","multi-checkbox"],["hrMobileAccess","HR mobile menus","multi-checkbox"],
   ["hrAccountStatus","HR account status"],["hrTrialAssignments","Trial role and site assignments"],
   ["misAccess","MIS application access","checkbox"],["misDesktopAccess","MIS desktop menus","multi-checkbox"],["misMobileAccess","MIS mobile menus","multi-checkbox"],
@@ -4899,7 +4902,7 @@ function parseCsv(text, fields) {
 function UserPrivilegeFields({ record = {}, siteOptions = [] }) {
   return <>
     <div className="user-privilege-heading full"><h3>Additional privileges</h3><p>Fine-tune the operational authorities for this user. Core access is assigned automatically from the selected role.</p></div>
-    {userPrivilegeFields.filter(([key, , type]) => type === "checkbox" && key !== "tenderAccess" && key !== "misAccess" && key !== "hrAccess").map(([key, label]) => <label key={key}><span className="privilege-checkbox-field"><input type="checkbox" name={key} defaultChecked={isCheckedValue(record[key])} /><span><b>{label}</b><small>Enable this privilege</small></span></span></label>)}
+    {userPrivilegeFields.filter(([key, , type]) => type === "checkbox" && key !== "tenderAccess" && key !== "misAccess" && key !== "hrAccess" && key !== "dieselAccess").map(([key, label]) => <label key={key}><span className="privilege-checkbox-field"><input type="checkbox" name={key} defaultChecked={isCheckedValue(record[key])} /><span><b>{label}</b><small>Enable this privilege</small></span></span></label>)}
   </>;
 }
 
@@ -4986,7 +4989,7 @@ function HrApplicationAccessFields({record={},siteOptions=[],onEnabled}){
 function UserTypeAccessFields({ record = {}, siteOptions = [], canCreateSuperAdmin = false }) {
   const initialRole = String(record.userType || "").toLowerCase().includes("super")
     ? "User"
-    : record.userType === "HR Application User" ? "HR Application User" : record.userType === "MIS Application User" ? "MIS Application User" : record.userType === "Account User" ? "Account User" : privilegeSelectionValue(record.userGroup);
+    : record.userType === "Diesel Application User" ? "Diesel Application User" : record.userType === "HR Application User" ? "HR Application User" : record.userType === "MIS Application User" ? "MIS Application User" : record.userType === "Account User" ? "Account User" : privilegeSelectionValue(record.userGroup);
   const [accountRole, setAccountRole] = useState(initialRole);
   const [selectedRoles,setSelectedRoles]=useState(()=>[...new Set([...assignedUserRoles(record),...(isCheckedValue(record.tenderAccess)?['Tender User']:[])])]);
   const [selectedAccounts,setSelectedAccounts]=useState(()=>accountPrivileges(record));
@@ -4995,7 +4998,7 @@ function UserTypeAccessFields({ record = {}, siteOptions = [], canCreateSuperAdm
     setSelectedRoles(next);
     if(roleSection==='team')setAccountRole(next.find(value=>!['Account User','Tender User'].includes(value))||next[0]||'');
   };
-  const [roleSection, setRoleSection] = useState(initialRole === "HR Application User" ? "hr" : initialRole === "MIS Application User" ? "mis" : initialRole && initialRole !== "User" ? "team" : "manager");
+  const [roleSection, setRoleSection] = useState(initialRole === "Diesel Application User" ? "diesel" : initialRole === "HR Application User" ? "hr" : initialRole === "MIS Application User" ? "mis" : initialRole && initialRole !== "User" ? "team" : "manager");
   const [userAuthority, setUserAuthority] = useState(record.adminLevel || (initialRole === "User" ? "Admin" : ""));
   const [managerRoles, setManagerRoles] = useState(managerRoleSelection(record.managerRole));
   const [managerRegions, setManagerRegions] = useState(managerRegionSelection(record.managerRegion));
@@ -5013,13 +5016,14 @@ function UserTypeAccessFields({ record = {}, siteOptions = [], canCreateSuperAdm
     <input type="hidden" name="userRoles" value={(isDesktopUser?selectedRoles.filter(role=>['Account User','Tender User'].includes(role)):selectedRoles).join(' | ')} />
     <input type="checkbox" name="tenderAccess" checked={selectedRoles.includes('Tender User')} readOnly hidden />
     {!selectedRoles.includes('Account User')&&<input type="hidden" name="accountAccess" value={accountPrivileges(record).join(' | ')} />}
-    <input type="hidden" name="userType" value={isDesktopUser ? "Super Admin" : accountRole === "HR Application User" ? "HR Application User" : accountRole === "MIS Application User" ? "MIS Application User" : accountRole === "Account User" ? "Account User" : accountRole ? "Mobile User" : ""} />
+    <input type="hidden" name="userType" value={isDesktopUser ? "Super Admin" : accountRole === "Diesel Application User" ? "Diesel Application User" : accountRole === "HR Application User" ? "HR Application User" : accountRole === "MIS Application User" ? "MIS Application User" : accountRole === "Account User" ? "Account User" : accountRole ? "Mobile User" : ""} />
     <fieldset className="account-role-field full">
       <legend>User role *</legend>
       <p>Select one or more team roles, or configure an Admin / Non Admin account with optional Accounts and Tender access.</p>
       <div className="role-category-tabs" role="tablist" aria-label="User category">
         <button type="button" role="tab" aria-selected={roleSection === "mis"} className={roleSection === "mis" ? "active" : ""} onClick={() => setRoleSection("mis")}>MIS</button>
         <button type="button" role="tab" aria-selected={roleSection === "hr"} className={roleSection === "hr" ? "active" : ""} onClick={() => setRoleSection("hr")}>HR</button>
+        <button type="button" role="tab" aria-selected={roleSection === "diesel"} className={roleSection === "diesel" ? "active" : ""} onClick={() => setRoleSection("diesel")}>Diesel</button>
         <button type="button" role="tab" aria-selected={roleSection === "manager"} className={roleSection === "manager" ? "active" : ""} onClick={() => { setRoleSection("manager"); setAccountRole("User"); }}>Manager User</button>
         <button type="button" role="tab" aria-selected={roleSection === "team"} className={roleSection === "team" ? "active" : ""} onClick={() => { setRoleSection("team"); setAccountRole(selectedRoles.find(role=>!['Account User','Tender User'].includes(role))||selectedRoles[0]||''); }}>Team User</button>
       </div>
@@ -5031,6 +5035,7 @@ function UserTypeAccessFields({ record = {}, siteOptions = [], canCreateSuperAdm
       </label>)}</div>}
     </fieldset>
     <div className="full" hidden={roleSection!=="mis"}><MisApplicationAccessFields record={record} /></div>
+    <div className="full" hidden={roleSection!=="diesel"}><DieselApplicationAccessFields record={record} onEnabled={enabled => setAccountRole(current => enabled ? current || "Diesel Application User" : current === "Diesel Application User" ? "" : current)} /></div>
     <div className="full" hidden={roleSection!=="hr"}><HrApplicationAccessFields record={record} siteOptions={siteOptions} onEnabled={(enabled) => setAccountRole(current => enabled ? current || "HR Application User" : current === "HR Application User" ? "" : current)}/></div>
     {isDesktopUser&&<fieldset className="account-role-field full"><legend>Additional workspaces</legend>{['Account User','Tender User'].map(role=><label key={role}><input type="checkbox" checked={selectedRoles.includes(role)} onChange={event=>toggleRole(role,event.target.checked)} /> {role}</label>)}</fieldset>}
     {selectedRoles.includes('Account User')&&<fieldset className="account-role-field full"><legend>Accounts privileges</legend><p>Only selected Accounts sections will be accessible.</p><input type="hidden" name="accountAccess" value="" /><div>{ACCOUNT_PRIVILEGES.map(option=><label key={option}><input type="checkbox" name="accountAccess" value={option} checked={selectedAccounts.includes(option)} onChange={event=>setSelectedAccounts(current=>event.target.checked?[...current,option]:current.filter(value=>value!==option))} /><span>{option}</span></label>)}</div></fieldset>}
@@ -5072,7 +5077,7 @@ function UserTypeAccessFields({ record = {}, siteOptions = [], canCreateSuperAdm
         </label>)}</div>
       </div>}
     </fieldset>}
-    {accountRole!=="HR Application User"&&<>
+    {accountRole!=="HR Application User"&&accountRole!=="Diesel Application User"&&<>
     {accountRole && !isDesktopUser && accountRole!=="Tender User" && accountRole!=="MIS Application User" && <UserSiteFields record={record} siteOptions={siteOptions} />}
     {isAdmin && <div className="super-role-summary full"><ShieldCheck /><span><b>{isSuperAdmin?"Super Admin access":"Admin menu access"}</b><small>All menus are selected by default. You can tailor this account’s desktop and mobile menus below.</small></span></div>}
     {isDesktopUser && <>
@@ -5091,6 +5096,8 @@ function UserTypeAccessFields({ record = {}, siteOptions = [], canCreateSuperAdm
 }
 
 function applyUserRoleDefaults(record) {
+  if(!record.userType && !record.userGroup && !String(record.userRoles || "").trim() && record.dieselAccess && dieselAccessEnabled(record))record.userType="Diesel Application User";
+  if(record.userType==="Diesel Application User"){record.userGroup="Diesel Application User";record.userRoles="";return;}
   // HR-only accounts have no team role; enabling HR is itself a valid role selection.
   // Preserve existing Admin/team accounts when HR is an additional workspace.
   if(!record.userType && !record.userGroup && !String(record.userRoles || "").trim() && hrAccessEnabled(record))record.userType="HR Application User";
@@ -12849,7 +12856,7 @@ function App() {
   // Caliber One: already signed in to Pulse, so MIS and HR Pulse open without a second password.
   if (isMisContinue(window.location.search)) return <CaliberOneSignIn key={session.token} application="MIS" token={session.token} logout={logout}/>;
   if (isHrLogin(window.location.search)) return <CaliberOneSignIn key={session.token} application="HR" token={session.token} logout={logout}/>;
-  if (isDieselLogin(window.location.search)) return <DieselSharedSignIn key={session.token} token={session.token} logout={logout}/>;
+  if (isDieselLogin(window.location.search) || session.userType === "Diesel Application User") return <DieselSharedSignIn key={session.token} token={session.token} logout={logout}/>;
   if (session.userType === "Account User") return <div className="accounts-user-workspace">
     <header><CaliberBrand subtitle="Accounts" /><nav><button type="button" className={accountWorkspace==="accounts"?"active":""} onClick={()=>setAccountWorkspace("accounts")}>Accounts</button><button type="button" className={accountWorkspace==="directory"?"active":""} onClick={()=>setAccountWorkspace("directory")}><BookUser/> Directory</button><AnnouncementHistoryButton token={session.token} /><button type="button" onClick={logout}><LogOut /> Sign out</button></nav></header>
     <main>{accountWorkspace==="directory"?<CdirModule token={session.token} ReportSection={ReportSection} initialView={accountDirectoryView} onViewChange={setAccountDirectoryView}/> :ibossAccountsAllowed(session)?<IbossAccounts token={session.token} permissions={session.permissions} ReportSection={ReportSection} />:<p>Accounts access is not available. Contact your administrator.</p>}</main>

@@ -16,7 +16,7 @@ export function verifyPassword(password, encoded) {
 
 export function initializeUserCredentials(record) {
   const accountType = String(record?.userType || record?.role || "").trim().toLowerCase();
-  const isApplicationUser = ["mobile user", "normal user", "super admin", "super admin user", "super user"].includes(accountType);
+  const isApplicationUser = ["mobile user", "normal user", "super admin", "super admin user", "super user", "diesel application user"].includes(accountType);
   if (!isApplicationUser) return { ...record };
   const phone = String(record?.phone || "").trim();
   // Keep incomplete CSV rows importable. An application user without a phone

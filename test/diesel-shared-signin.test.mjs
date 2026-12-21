@@ -19,6 +19,7 @@ test('Diesel authorization codes are browser-bound, single-use and tied to activ
   const session = '59bdc66b-7078-4e0b-8a3b-b60ead7e6691';
   let active = true;
   let employee;
+  let access;
   const issuer = registerDieselSharedSignIn(app, {
     pool: protectDeletionPool(database),
     secret,
@@ -31,6 +32,7 @@ test('Diesel authorization codes are browser-bound, single-use and tied to activ
       assert.equal(profile.login, 'operator');
       return employee;
     },
+    readAccess: async () => access,
   });
   await issuer.initialize();
   const server = app.listen(0, '127.0.0.1');
@@ -61,6 +63,11 @@ test('Diesel authorization codes are browser-bound, single-use and tied to activ
     employee = {empId:'E001',phone:'private',passwordHash:'private'};
     assert.deepEqual(await (await post('validate', { grant })).json(),
       { profile: { login:'operator', name:'Operator', empId:'E001' } });
+    access = {dieselAccess:true,dieselDesktopAccess:['Dashboard'],dieselMobileAccess:[]};
+    assert.deepEqual((await (await post('validate', {grant})).json()).profile.dieselDesktopAccess,['Dashboard']);
+    access.dieselAccess=false;
+    assert.equal((await post('validate', {grant})).status,403);
+    access=undefined;
     active = false;
     assert.equal((await post('validate', { grant })).status, 401);
     active = true;
