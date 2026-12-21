@@ -45,3 +45,13 @@ test('Diesel-only form saves a role while retaining existing roles and menu sele
   assert.equal(record.dieselDesktopAccess,'Dashboard');
   assert.equal(record.dieselMobileAccess,'');
 });
+test('Diesel menus can be narrowed to modules, reports, masters and pages, and older menu-only accounts keep every part', async () => {
+  const {normalizedDieselSelection, expandedDieselSelection, toggleDieselSelection, DIESEL_MENU_PARTS} = await import('../diesel-permissions.mjs');
+  assert.deepEqual(normalizedDieselSelection('All entries | All entries › Purchase order | Bogus'), ['All entries', 'All entries › Purchase order']);
+  assert.equal(expandedDieselSelection('All entries').length, 1 + DIESEL_MENU_PARTS['All entries'].length);
+  let picked = toggleDieselSelection(expandedDieselSelection('All entries'), 'All entries › Payment advice', false);
+  assert.ok(picked.includes('All entries') && !picked.includes('All entries › Payment advice'));
+  for (const part of DIESEL_MENU_PARTS['All entries']) picked = toggleDieselSelection(picked, 'All entries › ' + part, false);
+  assert.deepEqual(picked, [], 'unticking the last module unticks its menu');
+  assert.deepEqual(toggleDieselSelection([], 'Reports › Ledger', true), ['Reports', 'Reports › Ledger']);
+});
