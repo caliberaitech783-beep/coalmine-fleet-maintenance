@@ -77,3 +77,7 @@ test('rights templates follow the approvals sheet', async () => {
   assert.ok(of('Pratik Bisen').includes('All entries › Delivery / Diversion Schedule › Create'), 'delivery schedules may be made by hand');
   assert.ok(!of('Naresh Pittalwar').includes('All entries › Payment advice › Edit'));
 });
+test('the access reader sends the sites ticked for the person', async () => {
+  const read = createDieselAccessReader({query: async () => ({rows: [{record_data: {login: 'suyog', dieselAccess: true, location: 'Sasti OB | Chandrapur'}}]})});
+  assert.deepEqual((await read({login: 'suyog'})).pulseSites, ['Sasti OC', 'Chandrapur']);
+});

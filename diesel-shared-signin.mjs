@@ -94,7 +94,7 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
     const employee = await readEmployee?.(profile);
     const access = await readAccess?.(profile);
     if (access?.dieselAccess === false) return response.status(403).json({error:'Diesel access is disabled for this account. Ask a Pulse administrator to enable Diesel in Users & employees.'});
-    response.json({ profile: { login: profile.login, name: profile.name, ...(employee ? {empId: employee.empId} : {}), ...access } });
+    response.json({ profile: { login: profile.login, name: profile.name, ...(employee ? {empId: employee.empId, ...(employee.site ? {employeeSite: employee.site} : {})} : {}), ...access } });
   }));
   // Diesel's read-only copy of the Site, Region, Equipment, Employee and Driver masters. Diesel's
   // server asks with the shared secret and the grant of a person who is signed in to Pulse now.

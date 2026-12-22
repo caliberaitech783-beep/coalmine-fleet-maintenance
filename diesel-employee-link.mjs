@@ -1,4 +1,5 @@
 import {CDIR_MASTERS} from './cdir-masters.mjs';
+import {displaySiteName} from './region-scope.mjs';
 
 const text=value=>typeof value==='string'||typeof value==='number'?String(value).trim():'';
 const key=value=>text(value).normalize('NFKC').toLowerCase();
@@ -29,7 +30,9 @@ export function dieselEmployeeLink(user,employees,contacts) {
   const identities=new Map(matches.filter(row=>key(row.empId)&&key(row.name)&&key(row.status)!=='vacant')
     .map(row=>[JSON.stringify([key(row.empId),key(row.name)]),row]));
   if(identities.size!==1)return undefined;
-  return {empId:text(identities.values().next().value.empId)};
+  // Their own site or office goes with the code, so Diesel can show where they are posted.
+  const person=identities.values().next().value,site=text(person.site);
+  return {empId:text(person.empId),...(site?{site:displaySiteName(site)}:{})};
 }
 
 export function createDieselEmployeeReader(pool) {

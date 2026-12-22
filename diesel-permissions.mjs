@@ -1,3 +1,4 @@
+import {displaySiteSelection} from './region-scope.mjs';
 export const DIESEL_APPLICATION_URL = 'https://pulse-lll.cmll.in';
 export const DIESEL_MENUS = ['Dashboard', 'Workspace', 'All entries', 'Master', 'Master Data', 'My approvals', 'My alerts', 'Reports', 'Administration'];
 // The parts of a Diesel menu that can be ticked one by one: modules, reports, masters and approver pages.
@@ -91,6 +92,8 @@ export function createDieselAccessReader(pool) {
     const {rows} = await pool.query("SELECT record_data FROM master_records WHERE master_name='Users & employees' AND (lower(trim(record_data->>'login'))=$1 OR (coalesce(trim(record_data->>'login'),'')='' AND lower(split_part(trim(record_data->>'employee'),' ',1))=$1))", [login]);
     const exact = rows.filter(row => String(row.record_data.login || '').trim().toLowerCase() === login);
     const matches = exact.length ? exact : rows;
-    return matches.length === 1 ? dieselProfilePermissions(matches[0].record_data) : {dieselAccess: false, dieselDesktopAccess: [], dieselMobileAccess: []};
+    // The sites ticked for this person in Users & employees, shown on their Diesel profile card.
+    const sites = matches.length === 1 ? displaySiteSelection(matches[0].record_data.location) : [];
+    return matches.length === 1 ? {...dieselProfilePermissions(matches[0].record_data), ...(sites.length ? {pulseSites: sites} : {})} : {dieselAccess: false, dieselDesktopAccess: [], dieselMobileAccess: []};
   };
 }

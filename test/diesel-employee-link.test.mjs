@@ -48,3 +48,10 @@ test('reader resolves only the authenticated login account and rereads corrected
     assert.equal(await read({login:'rk'}),undefined);
   } finally {await db.close();}
 });
+
+test('the employee link carries the person\'s own site or office', () => {
+  const link=site=>dieselEmployeeLink({empId:'E001'},[{empId:'E001',name:'RAVI KUMAR',status:'ACTIVE',site}],[]);
+  assert.deepEqual(link('Head Office, Chandrapur'),{empId:'E001',site:'Head Office, Chandrapur'});
+  assert.deepEqual(link('SASTI OB'),{empId:'E001',site:'Sasti OC'});
+  assert.deepEqual(link(''),{empId:'E001'});
+});
