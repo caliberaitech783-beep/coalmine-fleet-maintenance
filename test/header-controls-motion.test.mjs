@@ -40,8 +40,9 @@ test('the bell, sign out, search, avatar and theme switch are wired and styled e
   assert.match(main,/soundRef\.current = \{ play: \(\) => playNotificationSound\(bellSoundRef\.current\) \};/,'the incoming toast plays the chosen bell sound once per notification');
   assert.doesNotMatch(main,/createNotificationSound\(\)/,'the old two-note beep is gone');
   assert.match(main,/<button ref=\{triggerRef\} type="button" className=\{unread > 0 \? "ringing" : ""\} onClick=\{toggle\}[^>]*><BellRingIcon ringing=\{unread > 0\} \/>/);
-  assert.equal((main.match(/aria-label="Sign out" className="sign-out-button">/g)||[]).length,2,'admin and operational headers');
-  assert.equal((main.match(/<DoorExitIcon \/><span className="sign-out-label">Sign out<\/span>/g)||[]).length,2);
+  assert.equal((main.match(/aria-label="Sign out" className="sign-out-button">/g)||[]).length,3,'admin and operational headers, and the Info Pulse panel');
+  assert.match(main,/<button type="button" onClick=\{logout\} aria-label="Sign out" title="Sign out" className="sign-out-button top-sign-out">/,'top bar while the navigation is folded');
+  assert.equal((main.match(/<DoorExitIcon \/><span className="sign-out-label">Sign out<\/span>/g)||[]).length,4);
   assert.match(main,/aria-label="Focus page smart search" title="Smart search" className="smart-search-button"[\s\S]*?<SearchScanIcon \/>/);
   assert.match(motion,/\.bell-ring-icon\.ringing \.bell-clapper \{ animation: bell-clap 2\.6s ease-in-out infinite; \}/);
   assert.match(motion,/\.notification-center > button\.ringing i \{[^}]*animation: bell-badge 1\.1s ease-in-out infinite; \}/);

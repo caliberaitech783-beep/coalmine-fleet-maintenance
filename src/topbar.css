@@ -1261,3 +1261,32 @@
 .hr-leave-workspace>iframe{display:block;width:100%;height:100%;border:0;background:#faf7fb}
 .hr-leave-workspace>.panel{margin:24px}
 .hr-dropdown{min-width:230px}
+
+/* Top bar: Dashboard link in the crumb, and Sign out while the navigation bar is folded away. */
+.crumb-root { display: inline-flex; align-items: center; gap: 7px; }
+.top .crumb .crumb-dashboard { flex: none; min-height: 32px; padding: 4px 8px; border-radius: 8px; color: #56318f; font-weight: 800; cursor: pointer; }
+.top .crumb .crumb-dashboard:hover { background: #f0eafa; text-decoration: underline; }
+.top .crumb .crumb-dashboard:focus-visible { outline: 2px solid #56318f; outline-offset: 1px; }
+:root[data-theme="dark"] .top .crumb .crumb-dashboard { color: #c4a4ff; }
+:root[data-theme="dark"] .top .crumb .crumb-dashboard:hover { background: #38274d; }
+.top .top-sign-out { display: none; }
+@media (max-width: 1250px) {
+  .top .top-sign-out { display: inline-flex; align-self: center; padding: 0 12px 0 8px; border: 1px solid #e3b5bf; background: #fff1f3; color: #a51d38; }
+  .top .top-sign-out .sign-out-label { max-width: none; opacity: 1; }
+  .top .top-sign-out .door-exit-icon { width: 24px; }
+  .top .top-sign-out:is(:hover, :focus-visible) { background: linear-gradient(135deg, #ff6b6b, #b81c3c); color: #fff; }
+  :root[data-theme="dark"] .top .top-sign-out { border-color: #7d3345; background: #3a1a24; color: #ffb4c0; }
+}
+@media (max-width: 1000px) {
+  .crumb-root, .top .top-sign-out .sign-out-label { display: none; }
+  .top .crumb { min-width: 0; white-space: nowrap; }
+  .top .crumb > svg { flex: none; }
+  .top .crumb b { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .top .top-sign-out { width: 36px; min-width: 36px !important; padding: 0 !important; justify-content: center; }
+}
+@media (max-width: 700px) {
+  .top .top-sign-out { margin-left: 3px; }
+  /* No room for both: the page heading already names the page, so the crumb keeps Back and Dashboard whole. */
+  .top .crumb .page-back { flex: none; }
+  .top .crumb .crumb-dashboard ~ * { display: none; }
+}

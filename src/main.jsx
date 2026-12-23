@@ -11471,7 +11471,7 @@ function TicketPage({ session }) {
   </section>;
 }
 
-function AiFeederPanel({ breakdowns = [], firstTripPending = [], session = null, scope, now, updatedAt, ready, error, refreshing, onRefresh, onClose, closeAvailableAt = 0 }) {
+function AiFeederPanel({ breakdowns = [], firstTripPending = [], session = null, scope, now, updatedAt, ready, error, refreshing, onRefresh, onClose, onSignOut, closeAvailableAt = 0 }) {
   const panelRef = useRef(null);
   const [remainingSeconds, setRemainingSeconds] = useState(() => Math.max(0, Math.ceil((closeAvailableAt - Date.now()) / 1000)));
   const closeRef = useRef(onClose);
@@ -11509,6 +11509,8 @@ function AiFeederPanel({ breakdowns = [], firstTripPending = [], session = null,
         <div className="pulse-title"><div className="ai-feeder-heading-line"><span className="ai-feeder-kicker"><PulseIcon /> INFO PULSE</span><span className="pulse-scope"><MapPin aria-hidden="true" /> Scope: {scope?.label || "Assigned location"}</span></div><div className="pulse-birthday-heading"><h2 id="ai-feeder-title">Open breakdowns</h2><InfoPulseBirthday token={session?.token} now={now} /></div></div>
         <div className="ai-feeder-actions">
           {closeAvailableAt > 0 && <span className="ai-feeder-countdown" role="timer" aria-live="off" aria-label={remainingSeconds > 0 ? "Time until Info Pulse can be closed" : "Info Pulse can now be closed"}><small>{remainingSeconds > 0 ? "Close available in" : "You can close"}</small><b>{String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:{String(remainingSeconds % 60).padStart(2, "0")}</b></span>}
+          {/* The panel covers the header, so it carries its own Sign out, also while Close is still counting down. */}
+          {onSignOut && <button type="button" onClick={onSignOut} aria-label="Sign out" className="sign-out-button"><DoorExitIcon /><span className="sign-out-label">Sign out</span></button>}
           {remainingSeconds === 0 && <button type="button" onClick={() => closeRef.current()} aria-label="Close Info Pulse"><X /></button>}
         </div>
       </header>
@@ -11517,7 +11519,7 @@ function AiFeederPanel({ breakdowns = [], firstTripPending = [], session = null,
   </div>, document.body);
 }
 
-function AiFeeder({ role = "", session }) {
+function AiFeeder({ role = "", session, onSignOut }) {
   const [openMode, setOpenMode] = useState("");
   const [loginCloseAvailableAt, setLoginCloseAvailableAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -11606,7 +11608,7 @@ function AiFeeder({ role = "", session }) {
     <button type="button" className="ai-feeder-trigger" onClick={() => setOpenMode(current => current || "manual")} title="Info Pulse" aria-label={`Info Pulse, ${ready ? "BD balance " + breakdowns.length : "BD balance unavailable"}`}>
       <PulseIcon /><span>INFO PULSE</span>{ready && breakdowns.length > 0 && <><b className="ai-feeder-trigger-count">{breakdowns.length}</b><i className="ai-feeder-dot" aria-hidden="true" /></>}
     </button>
-    {openMode && <AiFeederPanel key={`${session?.token}:${openMode}`} closeAvailableAt={openMode === "login" ? loginCloseAvailableAt : 0} breakdowns={breakdowns} firstTripPending={firstTripPending} session={session} scope={scope} now={now} updatedAt={loadState.updatedAt} ready={ready} error={loadState.error} refreshing={loadState.refreshing} onRefresh={() => refreshRef.current()} onClose={closePanel} />}
+    {openMode && <AiFeederPanel key={`${session?.token}:${openMode}`} closeAvailableAt={openMode === "login" ? loginCloseAvailableAt : 0} breakdowns={breakdowns} firstTripPending={firstTripPending} session={session} scope={scope} now={now} updatedAt={loadState.updatedAt} ready={ready} error={loadState.error} refreshing={loadState.refreshing} onRefresh={() => refreshRef.current()} onClose={closePanel} onSignOut={onSignOut} />}
   </>;
 }
 
@@ -12925,17 +12927,22 @@ function App() {
             >
               <ArrowLeft />
             </button>
-            Operations <ChevronRight /> <b>{navigationLabel(active)}</b>
+            <span className="crumb-root">Operations <ChevronRight /></span>
+            {/* Dashboard is one click away from every page; on the Dashboard it leaves any detail view and returns to the top. */}
+            {canOpenAdminPage("Dashboard") && <button type="button" className="crumb-dashboard" aria-current={active === "Dashboard" ? "page" : undefined} title="Go to Dashboard" onClick={() => { setMenu(false); window.scrollTo({top: 0}); selectMenu("Dashboard"); }}>{navigationLabel("Dashboard")}</button>}
+            {(active !== "Dashboard" || !canOpenAdminPage("Dashboard")) && <>{canOpenAdminPage("Dashboard") && <ChevronRight />} <b>{navigationLabel(active)}</b></>}
           </div>
           <HeaderClock />
           <div>
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             {adminPermissions.adminLevel === "Manager" && <HelpTraining roles={adminPermissions.managerRoles} />}
-            <AiFeeder role={adminPermissions.adminLevel === "Manager" ? "Manager" : "Admin"} session={session} />
+            <AiFeeder role={adminPermissions.adminLevel === "Manager" ? "Manager" : "Admin"} session={session} onSignOut={logout} />
             <button type="button" aria-label="Focus page smart search" title="Smart search" className="smart-search-button" onClick={() => active === "Dashboard" ? window.dispatchEvent(new Event("dashboard-smart-search")) : document.querySelector('.body input[data-smart-search]:not([disabled])')?.focus()}>
               <SearchScanIcon />
             </button>
             <NotificationBell session={session} onOpenEntry={(target) => selectMenu(target?.kind === "cdir-update" ? "Directory Update Approvals" : target?.kind === "cdir-deletion" ? "Record Deletion Approvals" : target?.kind === "employee-transfer" ? "Employee Transfer" : target?.kind === "ticket" ? "Tickets" : target?.kind === "transfer" ? "Vehicle transfers" : adminPermissions.adminLevel === "Manager" ? "Dashboard" : "Breakdown master")} />
+            {/* Shown only while the navigation bar, which has its own Sign out, is folded behind the menu button. */}
+            <button type="button" onClick={logout} aria-label="Sign out" title="Sign out" className="sign-out-button top-sign-out"><DoorExitIcon /><span className="sign-out-label">Sign out</span></button>
           </div>
         </div>
         <div className="body">

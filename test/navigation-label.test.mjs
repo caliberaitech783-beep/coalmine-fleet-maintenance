@@ -18,7 +18,10 @@ test("renaming the display label leaves the stored access key untouched", () => 
 test("navigation, breadcrumb, page title and access checkboxes render the label", () => {
   const source = fs.readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
   assert.match(source, /import \{navigationLabel\} from "\.\.\/navigation-visibility\.mjs";/);
-  assert.match(source, /Operations <ChevronRight \/> <b>\{navigationLabel\(active\)\}<\/b>/);
+  assert.match(source, /Operations <ChevronRight \/><\/span>/);
+  assert.match(source, /<b>\{navigationLabel\(active\)\}<\/b><\/>\}/);
+  // The breadcrumb's Dashboard is a link from every page for whoever may open the Dashboard.
+  assert.match(source, /\{canOpenAdminPage\("Dashboard"\) && <button type="button" className="crumb-dashboard"[^\n]*selectMenu\("Dashboard"\); \}\}>\{navigationLabel\("Dashboard"\)\}<\/button>\}/);
   // WhatsApp menu icons carry the navigation label as their name and tooltip.
   assert.match(source, /labelFor=\{navigationLabel\}/);
   assert.match(source, /<h1>\{navigationLabel\(type\)\}<\/h1>/);
