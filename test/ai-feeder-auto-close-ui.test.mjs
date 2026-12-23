@@ -44,7 +44,7 @@ function harness() {
   const scope = {lockBodyScroll,requestStatusLabel,React, useState, useRef: value => useState(() => ({current: value}))[0], useEffect,
     Date: {now: () => now}, document, window: {setInterval(callback) {const id = ++nextTimer; timers.set(id, callback); return id;}, clearInterval(id) {timers.delete(id);}},
     InfoPulseContent: Null, InfoPulseBirthday: Null, createPortal: tree => tree,
-    ...Object.fromEntries(["Activity", "PulseIcon", "MapPin", "Clock", "X", "Truck", "ChevronDown", "Bell", "ExportMenu"].map(name => [name, Null])),
+    ...Object.fromEntries(["Activity", "PulseIcon", "MapPin", "Clock", "X", "Truck", "ChevronDown", "Bell", "ExportMenu", "DoorExitIcon"].map(name => [name, Null])),
   };
   const Component = new Function(...Object.keys(scope), `${code}; return AiFeederPanel;`)(...Object.values(scope));
   return {
@@ -76,6 +76,24 @@ test("Info Pulse has an immediate Close button and remains open after the former
   assert.equal(closes, 0);
   app.unmount();
   assert.equal(app.document.body.style.overflow, "auto");
+});
+
+test("Sign out is offered during the login countdown, while Close is still locked", () => {
+  const app = harness();
+  let closes = 0, signOuts = 0;
+  const props = {closeAvailableAt: 60_000, onClose: () => {closes++;}, onSignOut: () => {signOuts++;}};
+  const signOutButton = tree => descendants(tree, node => node.props["aria-label"] === "Sign out")[0];
+  const locked = app.render(props);
+  assert.equal(closeButton(locked), undefined);
+  signOutButton(locked).props.onClick();
+  assert.deepEqual([signOuts, closes], [1, 0]);
+  app.advance(60_000);
+  const unlocked = app.render(props);
+  assert.ok(closeButton(unlocked));
+  assert.ok(signOutButton(unlocked));
+  app.unmount();
+  assert.match(source, /<AiFeeder\b[^>]*onSignOut=\{logout\}/);
+  assert.match(source, /<AiFeederPanel\b.*onSignOut=\{onSignOut\}/);
 });
 
 test("backgrounding and refreshed data never dismiss the panel; Escape uses the latest handler", () => {

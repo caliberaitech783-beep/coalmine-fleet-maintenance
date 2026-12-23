@@ -10,6 +10,11 @@
 .pulse-panel .pulse-scope svg { width: 15px; height: 15px; }
 .pulse-panel h2 { display: block; margin: 9px 0 0; font-size: clamp(23px, 2vw, 29px); letter-spacing: -.6px; color: #fff; }
 .pulse-panel .ai-feeder-actions button { min-width: 38px; min-height: 38px; border-radius: 10px; background: #ffffff26; color: #fff; }
+/* Sign out: always worded here, unlike the main header where the words slide in on hover. */
+.pulse-panel .ai-feeder-actions .sign-out-button { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px 0 8px; border: 1px solid #ffffff59; cursor: pointer; }
+.pulse-panel .ai-feeder-actions .sign-out-button .sign-out-label { max-width: none; opacity: 1; }
+.pulse-panel .ai-feeder-actions .sign-out-button svg { width: 24px; }
+.pulse-panel .ai-feeder-actions .sign-out-button:is(:hover, :focus-visible) { background: linear-gradient(135deg, #ff6b6b, #b81c3c); }
 
 /* Body */
 .pulse-updates-button { display: inline-flex; align-items: center; gap: 8px; width: fit-content; margin-top: 8px; padding: 6px 10px; border: 1px solid #d6c7ec; border-radius: 8px; background: #f3eefb; color: #56318f; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
