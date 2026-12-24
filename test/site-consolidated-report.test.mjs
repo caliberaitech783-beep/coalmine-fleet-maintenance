@@ -85,8 +85,8 @@ test('availability uses the exact overnight interval across a month boundary and
   const cell=(row,key)=>row[availability.columns.findIndex(column=>column.key===key)];
   const carried=availability.rows.find(row=>cell(row,'door')==='D-1');
   const closed=availability.rows.find(row=>cell(row,'door')==='D-2');
-  assert.equal(cell(carried,'productive'),12);assert.equal(cell(carried,'breakdown'),'12.00');assert.equal(cell(carried,'available'),'0.00');
-  assert.equal(cell(closed,'productive'),12);assert.equal(cell(closed,'breakdown'),'11.00');assert.equal(cell(closed,'available'),'1.00');
+  assert.equal(cell(carried,'productive'),'12.00');assert.equal(cell(carried,'breakdown'),'12.00');assert.equal(cell(carried,'available'),'0.00');
+  assert.equal(cell(closed,'productive'),'12.00');assert.equal(cell(closed,'breakdown'),'11.00');assert.equal(cell(closed,'available'),'1.00');
 });
 
 test('selected WhatsApp acceptance report includes only delays over 30 minutes within the permitted site and schedule window',()=>{

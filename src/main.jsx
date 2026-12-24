@@ -4825,6 +4825,7 @@ function ReportTable({ columns = [], visibleColumnKeys = [], onVisibleColumnsCha
           <FilterableHeader
             key={column.key}
             durationSortOnly={false}
+            dateSortOnly={column.dateSortOnly}
             wrapHeader={column.wrapHeader}
             label={column.label}
             sortKey={column.key}
@@ -7898,7 +7899,7 @@ function vehicleRepairHistoryColumns(token) {
     ...breakdownMeterColumns({stage: "opening"}),
     {key: "site", label: "BD location", value: (request) => request.reportSite || request.site},
     {key: "driver", label: "Driver at that time", value: (request) => request.driverName || request.driver},
-    {key: "openedAt", label: "BD opened", value: (request) => request.start, sortValue: (request) => request.start, render: (request) => request.start ? formatTwelveHourDateTime(request.start) : "—"},
+    {key: "openedAt", label: "BD opened", dateSortOnly: true, value: (request) => request.start, sortValue: (request) => request.breakdownSequence, render: (request) => request.start ? formatTwelveHourDateTime(request.start) : "—"},
     {key: "expectedCompletionAt", label: "ETC", value: (request) => request.expectedCompletionAt, sortValue: (request) => request.expectedCompletionAt, render: (request) => formatTwelveHourDateTime(request.expectedCompletionAt)},
     {key: "closedAt", label: "Maintenance closed", value: (request) => request.closedAt, sortValue: (request) => request.closedAt, render: (request) => request.closedAt ? formatTwelveHourDateTime(request.closedAt) : "—"},
     ...breakdownMeterColumns({stage: "closing"}),

@@ -6,6 +6,12 @@ const now = new Date('2026-09-07T12:00:00+05:30');
 const build = requests => buildDepartmentReports({requests,now,from:'2026-09-01',to:'2026-09-07'});
 const cell = (report,key,row=report.rows[0]) => report.columns.find(c=>c.key===key).value(row);
 
+test('Availability Report rounds monthly productive hours to two decimals',()=>{
+  const report=buildDepartmentReports({equipmentRecords:[{door:'V-101'}],from:'2026-11-01 00:00:00',to:'2026-11-30 23:59:59.999'}).find(r=>r.title==='Availability Report');
+  assert.equal(cell(report,'productive'),'720.00');
+  assert.equal(cell(report,'productive',{productive:12.3456}),'12.35');
+});
+
 test('open off-road BD duration includes days and hours from production submission',()=>{
   const report=build([{status:'Open',start:'2026-09-05 06:00'}]).find(r=>r.title==='Open Off road Cases');
   assert.equal(report.columns.find(c=>c.key==='days').label,'BD Days / Hrs');
