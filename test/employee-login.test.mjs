@@ -31,6 +31,7 @@ test('login-only blocking protects employee data and revokes all sessions for th
   assert.equal((await change({level:'Manager'})).code,403);
   assert.equal((await change({id:2})).code,403);
   assert.equal((await change({reason:'   '})).code,400);
+  assert.equal((await change({reason:{}})).code,400);
   const result=await change();
   assert.equal(result.code,200);
   assert.equal(result.audit.reason,'Temporary suspension');

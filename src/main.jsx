@@ -8762,7 +8762,7 @@ function MasterPage({ name, session, refreshRecords, records = [], onAdd, onEdit
     [actionsToolbarTarget, setActionsToolbarTarget] = useState(null);
   const fields = masterFields[name],
     editFields = name === "Users & employees" ? [...fields, ...userPrivilegeFields, ...userSubmenuFields] : fields,
-    displayFields = name === "Privilege" ? fields.slice(0, 2) : name === "Users & employees" ? [...fields, ["loginBlocked", "Login status"]] : fields,
+    displayFields = name === "Privilege" ? fields.slice(0, 2) : fields.concat(name === "Users & employees" ? [["loginBlocked", "Login status"]] : []),
     canManageRows = isCdirMaster(name) || name === "OEM master" || name === "Users & employees" || name === "Repair type master" || name === "Breakdown Category" || name === "Breakdown Sub-Category" || name === "Delayed Reason" || name === "Shift Master",
     masterValue = (record, key) => {
       if (name === "Users & employees" && key === "site") return userMasterLocation(record);

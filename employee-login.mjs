@@ -34,7 +34,7 @@ export const employeeLoginSchema=`
 export function employeeLoginHandler(pool){
   return async (req,res,next)=>{
     const id=Number(req.params.id),level=req.session.permissions?.adminLevel;
-    const blocked=req.body?.blocked,reason=String(req.body?.reason||'').trim();
+    const blocked=req.body?.blocked,reason=typeof req.body?.reason==='string'?req.body.reason.trim():'';
     if(req.params.master!=='Users & employees'||!Number.isSafeInteger(id)||id<1||typeof blocked!=='boolean')
       return res.status(400).json({error:'A valid employee and login status are required.'});
     if(req.session.role!=='super'||!['Admin','Super Admin'].includes(level))
