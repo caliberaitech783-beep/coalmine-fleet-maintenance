@@ -170,10 +170,11 @@ test("date range filters apply to shared Actions tables using the raw sort value
   assert.deepEqual(selectTableRows(rows, columns, {[columns[1].key]: "10-09-26 01:33:53 PM"}, {}).map(r => r.key), ["b"], "exact value filters still work");
 });
 
-test("date column headings open only From / To date pickers", () => {
+test("date column headings default to From / To pickers and can opt into sorting", () => {
   const main = fs.readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(main, /dateColumn = looksLikeDateColumn\(values\)/);
-  assert.match(main, / : dateColumn \? <div className="column-filter-range" role="group"/, "date columns open only the From / To pickers");
+  assert.match(main, /dateColumn = sortableDate \|\| looksLikeDateColumn\(values\)/);
+  assert.match(main, / : dateColumn \? dateRangeFields/);
+  assert.match(main, /sortableDate && dateRangeFields/);
   assert.doesNotMatch(main, /rangeOpen|Filter by date range/);
   assert.match(main, /<label><span>From<\/span><DateInput autoFocus value=\{dateRange\.from\}/);
   assert.match(main, /<label><span>To<\/span><DateInput value=\{dateRange\.to\}/);
@@ -195,7 +196,7 @@ test("Total Fleet lists sort Started oldest-to-latest from the heading instead o
   assert.match(shared, /dateSortOnly=\{cell\.props\["data-filter-mode"\] === "date-sort"\}/);
   assert.match(browser, /<th data-filter-mode=\{requestRecords \? undefined : "date-sort"\}>Started<\/th>/);
   assert.match(main, /dateSortOnly = false,/);
-  assert.match(main, /\{dateSortOnly \? <div className="column-filter-sort duration-sort-options"/);
+  assert.match(main, /\{dateSortOnly \|\| sortableDate \? <div className="column-filter-sort duration-sort-options"/);
   assert.match(main, /<span>Oldest to latest<\/span>/);
   assert.match(main, /<span>Latest to oldest<\/span>/);
 });

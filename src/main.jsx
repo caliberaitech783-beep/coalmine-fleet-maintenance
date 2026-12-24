@@ -3835,6 +3835,9 @@ function useSortableRows(rows, defaultSort = "", valueForKey = (row, key) => row
     return rows.map((row, index) => ({ row, index, value: comparableValue(valueForKey(row, sort.key)) })).sort((left, right) => {
       const a = left.value;
       const b = right.value;
+      // Missing timestamps stay last regardless of sort direction.
+      if (Number.isNaN(a)) return Number.isNaN(b) ? left.index - right.index : 1;
+      if (Number.isNaN(b)) return -1;
       if (durationColumn) return compareDurationValues(a, b, sort.direction) || left.index - right.index;
       let result;
       if (typeof a === "number" && typeof b === "number") result = a - b;
@@ -3892,6 +3895,7 @@ function FilterableHeader({
   onFilterChange,
   durationSortOnly = isDurationColumn(label, sortKey),
   dateSortOnly = false,
+  sortableDate = false,
   wrapHeader = false,
 }) {
   const [valueSearch, setValueSearch] = useState("");
@@ -3900,11 +3904,16 @@ function FilterableHeader({
   const active = sort.key === sortKey,
     Icon = active ? (sort.direction === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown,
     visibleValues = values.filter((value) => matchesSmartSearch(valueSearch, value)),
-    // Date columns open only From / To pickers that filter the column by day.
-    dateColumn = looksLikeDateColumn(values),
+    dateColumn = sortableDate || looksLikeDateColumn(values),
     dateRange = parseDateRange(filterValue) || { from: "", to: "" };
-  const chooseDurationSort = (direction) => {
-    onFilterChange?.("");
+  const dateRangeFields = open && dateColumn && (
+    <div className="column-filter-range" role="group" aria-label={`${label} date range`}>
+      <label><span>From</span><DateInput autoFocus value={dateRange.from} max={dateRange.to || undefined} onChange={(event) => onFilterChange(encodeDateRange(event.target.value, dateRange.to))} /></label>
+      <label><span>To</span><DateInput value={dateRange.to} min={dateRange.from || undefined} onChange={(event) => onFilterChange(encodeDateRange(dateRange.from, event.target.value))} /></label>
+    </div>
+  );
+  const chooseMenuSort = (direction) => {
+    if (!sortableDate) onFilterChange?.("");
     onSort(direction ? sortKey : "", direction || "asc");
     onToggle(sortKey);
   };
@@ -3954,18 +3963,15 @@ function FilterableHeader({
               <X aria-hidden="true" />
             </button>
           </div>
-          {dateSortOnly ? <div className="column-filter-sort duration-sort-options" aria-label={`Sort ${label}`}>
-            <button type="button" className={active && sort.direction === "asc" ? "active" : ""} aria-pressed={active && sort.direction === "asc"} onClick={() => chooseDurationSort("asc")}><ArrowUp /><span>Oldest to latest</span></button>
-            <button type="button" className={active && sort.direction === "desc" ? "active" : ""} aria-pressed={active && sort.direction === "desc"} onClick={() => chooseDurationSort("desc")}><ArrowDown /><span>Latest to oldest</span></button>
-            <button type="button" onClick={() => chooseDurationSort("")}><X /><span>Clear sort</span></button>
+          {dateSortOnly || sortableDate ? <div className="column-filter-sort duration-sort-options" aria-label={`Sort ${label}`}>
+            <button type="button" className={active && sort.direction === "asc" ? "active" : ""} aria-pressed={active && sort.direction === "asc"} onClick={() => chooseMenuSort("asc")}><ArrowUp /><span>Oldest to latest</span></button>
+            <button type="button" className={active && sort.direction === "desc" ? "active" : ""} aria-pressed={active && sort.direction === "desc"} onClick={() => chooseMenuSort("desc")}><ArrowDown /><span>Latest to oldest</span></button>
+            <button type="button" onClick={() => chooseMenuSort("")}><X /><span>Clear sort</span></button>
           </div> : durationSortOnly ? <div className="column-filter-sort duration-sort-options" aria-label={`Sort ${label}`}>
-            <button type="button" className={active && sort.direction === "asc" ? "active" : ""} aria-pressed={active && sort.direction === "asc"} onClick={() => chooseDurationSort("asc")}><ArrowUp /><span>Lowest to highest time taken</span></button>
-            <button type="button" className={active && sort.direction === "desc" ? "active" : ""} aria-pressed={active && sort.direction === "desc"} onClick={() => chooseDurationSort("desc")}><ArrowDown /><span>Highest to lowest time taken</span></button>
-            <button type="button" onClick={() => chooseDurationSort("")}><X /><span>Clear sort</span></button>
-          </div> : dateColumn ? <div className="column-filter-range" role="group" aria-label={`${label} date range`}>
-            <label><span>From</span><DateInput autoFocus value={dateRange.from} max={dateRange.to || undefined} onChange={(event) => onFilterChange(encodeDateRange(event.target.value, dateRange.to))} /></label>
-            <label><span>To</span><DateInput value={dateRange.to} min={dateRange.from || undefined} onChange={(event) => onFilterChange(encodeDateRange(dateRange.from, event.target.value))} /></label>
-          </div> : <><div className="column-filter-sort" aria-label={`Sort ${label}`}>
+            <button type="button" className={active && sort.direction === "asc" ? "active" : ""} aria-pressed={active && sort.direction === "asc"} onClick={() => chooseMenuSort("asc")}><ArrowUp /><span>Lowest to highest time taken</span></button>
+            <button type="button" className={active && sort.direction === "desc" ? "active" : ""} aria-pressed={active && sort.direction === "desc"} onClick={() => chooseMenuSort("desc")}><ArrowDown /><span>Highest to lowest time taken</span></button>
+            <button type="button" onClick={() => chooseMenuSort("")}><X /><span>Clear sort</span></button>
+          </div> : dateColumn ? dateRangeFields : <><div className="column-filter-sort" aria-label={`Sort ${label}`}>
             <button type="button" className={active && sort.direction === "asc" ? "active" : ""} onClick={() => onSort(sortKey, "asc")} title="Sort ascending"><ArrowUp /></button>
             <button type="button" className={active && sort.direction === "desc" ? "active" : ""} onClick={() => onSort(sortKey, "desc")} title="Sort descending"><ArrowDown /></button>
             <button type="button" onClick={() => onFilterChange("")} title="Clear this filter"><X /></button>
@@ -3983,6 +3989,7 @@ function FilterableHeader({
               </button>
             )) : <span className="column-filter-empty">No matching values</span>}
           </div></>}
+          {sortableDate && dateRangeFields}
         </div>,
         reportPortalTarget(),
       )}
@@ -4753,6 +4760,7 @@ function ReportTable({ columns = [], visibleColumnKeys = [], onVisibleColumnsCha
     const byKey = new Map(columns.map(column => [column.key, column]));
     return (row, key) => {
       const column = byKey.get(key);
+      if (column?.sortableDate) return indiaDateTimeEpoch(column.value(row));
       return column?.sortValue?.(row) ?? column?.value?.(row);
     };
   }, [columns]);
@@ -4825,7 +4833,7 @@ function ReportTable({ columns = [], visibleColumnKeys = [], onVisibleColumnsCha
           <FilterableHeader
             key={column.key}
             durationSortOnly={false}
-            dateSortOnly={column.dateSortOnly}
+            sortableDate={column.sortableDate}
             wrapHeader={column.wrapHeader}
             label={column.label}
             sortKey={column.key}
@@ -7899,9 +7907,9 @@ function vehicleRepairHistoryColumns(token) {
     ...breakdownMeterColumns({stage: "opening"}),
     {key: "site", label: "BD location", value: (request) => request.reportSite || request.site},
     {key: "driver", label: "Driver at that time", value: (request) => request.driverName || request.driver},
-    {key: "openedAt", label: "BD opened", dateSortOnly: true, value: (request) => request.start, sortValue: (request) => request.breakdownSequence, render: (request) => request.start ? formatTwelveHourDateTime(request.start) : "—"},
-    {key: "expectedCompletionAt", label: "ETC", value: (request) => request.expectedCompletionAt, sortValue: (request) => request.expectedCompletionAt, render: (request) => formatTwelveHourDateTime(request.expectedCompletionAt)},
-    {key: "closedAt", label: "Maintenance closed", value: (request) => request.closedAt, sortValue: (request) => request.closedAt, render: (request) => request.closedAt ? formatTwelveHourDateTime(request.closedAt) : "—"},
+    {key: "openedAt", label: "BD opened", value: (request) => request.start, sortableDate: true, render: (request) => request.start ? formatTwelveHourDateTime(request.start) : "—"},
+    {key: "expectedCompletionAt", label: "ETC", value: (request) => request.expectedCompletionAt, sortableDate: true, render: (request) => formatTwelveHourDateTime(request.expectedCompletionAt)},
+    {key: "closedAt", label: "Maintenance closed", value: (request) => request.closedAt, sortableDate: true, render: (request) => request.closedAt ? formatTwelveHourDateTime(request.closedAt) : "—"},
     ...breakdownMeterColumns({stage: "closing"}),
     {key: "tat", label: "Downtime / TAT", value: (request) => request.hours || elapsedLabel(request.start, request.closedAt), sortValue: (request) => elapsedMilliseconds(request.start, request.closedAt)},
     {key: "repair", label: "Work completed", value: (request) => request.maintenanceWork},
@@ -7980,7 +7988,7 @@ function VehicleRepairHistoryPage({ vehicle, rows = [], onBack, backLabel = "Bac
       </dl>}
     </article>
     <div className="vehicle-history-table">
-      <div className="vehicle-history-table-title"><div><h2>Complete breakdown history</h2><p>Oldest to newest. The interval shows how long after the previous breakdown this vehicle returned.</p></div><span>{historyRows.length} record{historyRows.length === 1 ? "" : "s"}</span></div>
+      <div className="vehicle-history-table-title"><div><h2>Complete breakdown history</h2><p>The interval shows how long after the previous breakdown this vehicle returned.</p></div><span>{historyRows.length} record{historyRows.length === 1 ? "" : "s"}</span></div>
       <div className="reports-detail-table emptytable"><ReportTable title={`${VEHICLE_HISTORY_REPORT} - ${door}`} layoutKey="Vehicle History Detail" columns={columns} visibleColumnKeys={visibleColumnKeys} onVisibleColumnsChange={setVisibleColumnKeys} rows={historyRows} emptyMessage="No maintenance history is available for this vehicle" rowKey={(request, index) => request.ref || `${door}-${index}`} toolbarTarget={tableToolbarTarget} toolbarPortal /></div>
     </div>
   </section>;

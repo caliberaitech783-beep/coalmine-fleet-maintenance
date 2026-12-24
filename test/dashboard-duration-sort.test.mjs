@@ -16,7 +16,7 @@ const main = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
 const h = React.createElement;
 const source = main.slice(main.indexOf("function FilterableHeader("), main.indexOf("const EMPTY_TABLE_FILTER_VALUE ="));
 const { code } = await transformWithOxc(source, "duration-menu.jsx", { jsx: { runtime: "classic" } });
-const bindings = { reportPortalTarget: () => ({}), React, isDurationColumn, ...dateRanges, ...multiFilters, EMPTY_TABLE_FILTER_VALUE: "__empty_table_filter_value__", CalendarDays: () => null, createPortal: (child) => child, document: { body: {} },
+const bindings = { DateInput: "input", reportPortalTarget: () => ({}), React, isDurationColumn, ...dateRanges, ...multiFilters, EMPTY_TABLE_FILTER_VALUE: "__empty_table_filter_value__", CalendarDays: () => null, createPortal: (child) => child, document: { body: {} },
   useState: (initial) => [initial, () => {}], useRef: () => ({ current: null }), useEffect() {},
   matchesSmartSearch: () => true, ...Object.fromEntries(["ArrowUp", "ArrowDown", "ArrowUpDown", "X", "Search"].map((name) => [name, () => null])) };
 const Header = new Function(...Object.keys(bindings), `${code}; return FilterableHeader;`)(...Object.values(bindings));
@@ -29,6 +29,19 @@ function menu(props = {}) {
     onSort: (...args) => events.push(["sort", ...args]), onToggle: (key) => events.push(["toggle", key]), ...props });
   return { tree, events, html: renderToStaticMarkup(tree) };
 }
+
+test("vehicle history date sorting retains the selected range even for blank columns", () => {
+  for (const sortKey of ["openedAt", "expectedCompletionAt", "closedAt"]) {
+    const { tree, events, html } = menu({ sortKey, label: sortKey, sortableDate: true, values: ["—"],
+      filterValue: dateRanges.encodeDateRange("2026-10-01", "2026-12-31") });
+    assert.match(html, /From.*2026-10-01.*To.*2026-12-31/);
+    const buttons = descendants(tree, node => node.type === "button");
+    for (const [label, direction] of [["Oldest to latest", "asc"], ["Latest to oldest", "desc"], ["Clear sort", ""]]) {
+      buttons.find(button => renderToStaticMarkup(button).includes(label)).props.onClick();
+      assert.deepEqual(events.splice(0), [["sort", direction ? sortKey : "", direction || "asc"], ["toggle", sortKey]]);
+    }
+  }
+});
 
 test("duration menus show clear sort choices instead of individual time values", () => {
   const { tree, events, html } = menu();

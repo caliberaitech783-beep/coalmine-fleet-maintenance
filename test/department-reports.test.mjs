@@ -190,6 +190,18 @@ test('availability clips intervals to selected inclusive days and merges overlap
   assert.equal(rows[1].breakdown,0);
   assert.deepEqual(availabilityRows(equipment,requests,'bad','bad',now),[]);
 });
+test('productive hours have two decimals in the table and workbook without rounding the source',async()=>{
+  const {buildXlsxSheetsWorkbook}=await import('../report-xlsx.mjs');
+  const {columns}=build([]).find(report=>report.title==='Availability Report');
+  const column=columns.find(col=>col.key==='productive');
+  const rows=[119.99999972222221,48.5,12.3456].map(productive=>({productive}));
+  const values=rows.map(row=>[column.value(row)]);
+  assert.deepEqual(values,[['120.00'],['48.50'],['12.35']]);
+  assert.equal(rows[2].productive,12.3456);
+  const workbook=buildXlsxSheetsWorkbook('Availability',[{name:'Availability',columns:[column],rows:values}]);
+  const data=await workbook.text();
+  for(const [value] of values) assert.ok(data.includes('>'+value+'<'));
+});
 test('availability uses 24 hours per full day and actual hours for partial days',()=>{
   const equipment=[{door:'A'}];
   const day=availabilityRows(equipment,[],'2026-09-01','2026-09-01',now)[0];
