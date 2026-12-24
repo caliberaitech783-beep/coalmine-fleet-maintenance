@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {hashPassword, verifyPassword} from '../password-auth.mjs';
+import {blockedMessage} from '../employee-login.mjs';
 import {assignedUserRoles,hasAccountRole} from '../account-role-access.mjs';
 
 const server = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
@@ -17,7 +18,7 @@ const response = () => ({statusCode: 200, status(code) {this.statusCode = code; 
 
 // Exercise the real route handlers with an isolated in-memory account. Never
 // start the application server or change a real employee's credentials.
-function harness({targetLevel = '', actorLevel = 'Admin', missing = false} = {}) {
+function harness({targetLevel = '', actorLevel = 'Admin', blocked = false, missing = false} = {}) {
   let user = {login: 'PASSWORD.TEST', employee: 'Password test', phone: '9900000000', adminLevel: targetLevel, passwordHash: hashPassword('original'), mustChangePassword: false};
   const queries = [], sessions = [], handlers = new Map();
   const requireSuper = Symbol('requireSuper');
@@ -25,14 +26,14 @@ function harness({targetLevel = '', actorLevel = 'Admin', missing = false} = {})
   const query = async (sql, values = []) => {
     queries.push({sql, values});
     if (sql.includes('SELECT record_data FROM master_records')) return {rows: missing ? [] : [{record_data: user}]};
-    if (sql.includes('SELECT id,record_data FROM master_records')) return {rows: [{id: 37, record_data: user}]};
+    if (sql.includes('SELECT id,record_data,login_blocked FROM master_records')) return {rows: [{id: 37, record_data: user, login_blocked: blocked}]};
     if (sql.startsWith('UPDATE master_records SET record_data=')) user = JSON.parse(values[0]);
     return {rows: [], rowCount: 1};
   };
   const context = {
     app: {post(path, ...callbacks) {handlers.set(path, callbacks);}},
     pool: {query, async connect() {return {query, release() {released++;}};}},
-    requireSuper, hashPassword, verifyPassword,
+    requireSuper, hashPassword, verifyPassword, blockedMessage,
     isTrueSuperAdmin: record => record?.adminLevel === 'Super Admin',
     userLoginCandidates: record => [record.login.toLowerCase()],
     loginRecordCandidates: (rows, username) => rows.filter(row => row.record_data.login.toLowerCase() === username),
@@ -65,6 +66,15 @@ function harness({targetLevel = '', actorLevel = 'Admin', missing = false} = {})
     },
   };
 }
+
+test('a blocked login is disclosed only after password verification and cannot start a session', async () => {
+  const app = harness({blocked:true});
+  assert.equal((await app.login('wrong')).statusCode, 401);
+  const result = await app.login('original');
+  assert.equal(result.statusCode, 403);
+  assert.equal(result.body.error, blockedMessage);
+  assert.equal(app.sessions.length, 0);
+});
 
 test('administrator can set short, phone-number and literal-space passwords and sign in with each', async () => {
   for (const password of ['1', '9900000000', 'abc', '  exact password  ', ' ']) {

@@ -8749,10 +8749,12 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
   );
 }
 
-function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, userOptions = [], siteOptions = [], canCreateSuperAdmin = false, deletionApprovalRequired = false }) {
+function MasterPage({ name, session, refreshRecords, records = [], onAdd, onEdit, onDelete, onDeleteAll, userOptions = [], siteOptions = [], canCreateSuperAdmin = false, deletionApprovalRequired = false }) {
   const [q, setQ] = useState(""),
     [editing, setEditing] = useState(null),
     [changingPassword, setChangingPassword] = useState(null),
+    [accessTarget, setAccessTarget] = useState(null),
+    [savingAccess, setSavingAccess] = useState(false),
     [pendingPrivilegeRows, setPendingPrivilegeRows] = useState({}),
     [savingAllPrivileges, setSavingAllPrivileges] = useState(false),
     [columnFilters, setColumnFilters] = useState({}),
@@ -8760,10 +8762,11 @@ function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, 
     [actionsToolbarTarget, setActionsToolbarTarget] = useState(null);
   const fields = masterFields[name],
     editFields = name === "Users & employees" ? [...fields, ...userPrivilegeFields, ...userSubmenuFields] : fields,
-    displayFields = name === "Privilege" ? fields.slice(0, 2) : fields,
+    displayFields = name === "Privilege" ? fields.slice(0, 2) : name === "Users & employees" ? [...fields, ["loginBlocked", "Login status"]] : fields,
     canManageRows = isCdirMaster(name) || name === "OEM master" || name === "Users & employees" || name === "Repair type master" || name === "Breakdown Category" || name === "Breakdown Sub-Category" || name === "Delayed Reason" || name === "Shift Master",
     masterValue = (record, key) => {
       if (name === "Users & employees" && key === "site") return userMasterLocation(record);
+      if (key === "loginBlocked") return record.loginBlocked ? "Blocked" : "Active";
       const type = fields.find(([field]) => field === key)?.[2];
       if (name === "Users & employees" && key === "userType")
         return userMasterRole(record);
@@ -8864,6 +8867,27 @@ function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, 
     try { await onDelete(record.id, reason.trim()); }
     catch (error) { alert(error.message); }
   };
+  const saveLoginAccess = async (event) => {
+    event.preventDefault();
+    if (savingAccess) return;
+    const reason = String(new FormData(event.currentTarget).get("reason") || "").trim();
+    if (!accessTarget.loginBlocked && !reason) return alert("Enter a reason for blocking this login.");
+    setSavingAccess(true);
+    try {
+      const response = await fetch(`/api/masters/${encodeURIComponent(name)}/${accessTarget.id}/login-access`, {
+        method: "POST", headers: {"Content-Type":"application/json", Authorization:`Bearer ${authToken}`},
+        body: JSON.stringify({blocked: !accessTarget.loginBlocked, reason}),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not change login access.");
+      setAccessTarget(null);
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setSavingAccess(false);
+      refreshRecords();
+    }
+  };
   const changeEmployeePassword = async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -8934,6 +8958,9 @@ function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, 
           />
         </div>
         <div className="toolbar-actions-end">
+          {name === "Users & employees" && <select className="employee-login-filter" aria-label="Login status" value={columnFilters.loginBlocked || ""} onChange={event => updateColumnFilter("loginBlocked", event.target.value)}>
+            <option value="">All logins</option><option>Active</option><option>Blocked</option>
+          </select>}
           <div className="master-actions-slot" ref={setActionsToolbarTarget} />
           <TableParameterFilter columns={filterColumns} rows={records} filters={columnFilters} onFilterChange={updateColumnFilter} onClearFilters={() => setColumnFilters({})} />
         </div>
@@ -8963,6 +8990,10 @@ function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, 
             {rows.length ? (
                 rows.map((row, ri) => {
                   const rowSaving = savingAllPrivileges;
+                  const ownLogin = name === "Users & employees" && String(row.login || String(row.employee || "").trim().split(/\s+/)[0]).trim().toLowerCase() === String(session?.login || "").trim().toLowerCase();
+                  const manageLogin = name === "Users & employees" && session?.role === "super" &&
+                    ["Admin", "Super Admin"].includes(session.permissions?.adminLevel) &&
+                    (canCreateSuperAdmin || row.adminLevel !== "Super Admin");
                   return (
                 <tr key={row.id || ri}>
                   {displayFields.map(([key, , type], ci) => {
@@ -8970,7 +9001,9 @@ function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, 
                     const displayValue = name === "Users & employees" && ["login", "employee"].includes(key) ? String(value || "").toUpperCase() : formatMasterFieldValue(key, value);
                     return (
                     <td key={key}>
-                      {name === "Privilege" && key === "username" ? (
+                      {key === "loginBlocked" ? (
+                        <span className={`employee-login-status ${row.loginBlocked ? "blocked" : ""}`}>{masterValue(row, key)}</span>
+                      ) : name === "Privilege" && key === "username" ? (
                         <button type="button" className="privilege-user-link" onClick={() => setEditing(row)}>{value || "Unnamed user"}</button>
                       ) : name === "Privilege" && type === "mobile-role-select" ? (
                         <div className="privilege-group-authority"><b>{privilegeSelectionValue(value) || "Not assigned"}</b>{mobileRoleAuthority[privilegeSelectionValue(value)] && <small>{mobileRoleAuthority[privilegeSelectionValue(value)]}</small>}</div>
@@ -9037,6 +9070,12 @@ function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, 
                   })}
                   {canManageRows && (
                     <td className="row-actions">
+                      {manageLogin && <button className={row.loginBlocked ? "activate-login" : "delete"} disabled={ownLogin}
+                        title={ownLogin ? "You cannot block your own account" : undefined}
+                        aria-label={`${row.loginBlocked ? "Activate" : "Block"} login for ${row.employee || row.login}`}
+                        onClick={() => setAccessTarget(row)}>
+                        {row.loginBlocked ? <><CheckCircle2 /> Activate</> : <><LockKeyhole /> Block</>}
+                      </button>}
                       {name === "Users & employees" && <button aria-label={`Change password for ${row.employee || row.login || "employee"}`} onClick={() => setChangingPassword(row)}><LockKeyhole /> Change password</button>}
                       {name !== "Privilege" && (
                         <button aria-label={`Edit ${row.oem || row.employee || row.login || row.username || (isCdirMaster(name) && (row.name || row.designation || row.department || row.code)) || [row.site,row.shiftName].filter(Boolean).join(" ") || "record"}`} onClick={() => setEditing(row)}><Pencil /> Edit</button>
@@ -9141,6 +9180,17 @@ function MasterPage({ name, records = [], onAdd, onEdit, onDelete, onDeleteAll, 
         </form>
       </Modal>
     )}
+    {accessTarget && <Modal title={accessTarget.loginBlocked ? "Activate login" : "Block login"} close={() => !savingAccess && setAccessTarget(null)}>
+      <form className="form employee-access-form" onSubmit={saveLoginAccess}>
+        <p><b>{accessTarget.employee} ({accessTarget.login})</b></p>
+        <p>{accessTarget.loginBlocked ? "Restore sign-in with the existing password and permissions?" : "This will sign the user out on all devices and prevent new logins. Employee assignments will stay unchanged."}</p>
+        {!accessTarget.loginBlocked && <label>Reason for blocking *<input name="reason" required maxLength={500} autoFocus /></label>}
+        <footer>
+          <button type="button" disabled={savingAccess} onClick={() => setAccessTarget(null)}>Cancel</button>
+          <button className="primary" disabled={savingAccess}>{savingAccess ? "Saving…" : accessTarget.loginBlocked ? "Activate login" : "Block login"}</button>
+        </footer>
+      </form>
+    </Modal>}
     {changingPassword && <Modal title={`Change password · ${String(changingPassword.employee || changingPassword.login || "Employee").toUpperCase()}`} close={() => setChangingPassword(null)}>
       <form className="form employee-password-form" onSubmit={changeEmployeePassword}>
         <p>Set a password for <b>{String(changingPassword.login || "").toUpperCase()}</b>. Any non-empty password is allowed, including the registered phone number. Existing login sessions will be signed out.</p>
@@ -10378,7 +10428,7 @@ Generic = function GenericWithMasters(props) {
     ) : name === "Hierarchy master" ? (
       <HierarchyMasterPage records={records} onAdd={onAdd} onEdit={onEdit} onDeleteAll={onDeleteAll} onOpenReportSettings={props.onOpenReportSettings} />
     ) : (
-      <MasterPage name={name} records={records} onAdd={onAdd} onEdit={onEdit} onDelete={onDelete} onDeleteAll={onDeleteAll} siteOptions={masterSiteOptions} canCreateSuperAdmin={props.session?.permissions?.adminLevel==="Super Admin"} deletionApprovalRequired={[CDIR_MASTERS.employee,CDIR_MASTERS.contact].includes(name)} />
+      <MasterPage name={name} session={props.session} refreshRecords={retryLoad} records={records} onAdd={onAdd} onEdit={onEdit} onDelete={onDelete} onDeleteAll={onDeleteAll} siteOptions={masterSiteOptions} canCreateSuperAdmin={props.session?.permissions?.adminLevel==="Super Admin"} deletionApprovalRequired={[CDIR_MASTERS.employee,CDIR_MASTERS.contact].includes(name)} />
     )
   ) : (
     <OriginalGeneric {...props} />

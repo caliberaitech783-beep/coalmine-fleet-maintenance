@@ -11,6 +11,7 @@ import pg from 'pg';
 import {archiveSchemaSql} from '../request-archive.mjs';
 import {repairLegacySessionDefaults} from '../auth-session-schema.mjs';
 import {initializeLoginHistory} from '../user-login-history.mjs';
+import {employeeLoginSchema} from '../employee-login.mjs';
 import {EMPLOYEE_TRANSFER_SCHEMA} from '../employee-transfer.mjs';
 
 test('unchanged slot restarts skip DDL; schema changes apply once and failed migrations roll back',async()=>{
@@ -51,7 +52,7 @@ test('unchanged slot restarts skip DDL; schema changes apply once and failed mig
 test('production schema and session repairs install atomically on a fresh database',async()=>{
   const db=new PGlite();
   const source=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
-  const sql=source.match(/await applySchemaMigration\(pool,`([\s\S]*?)`,\[repairLegacySessionDefaults,initializeLoginHistory\]\)/)[1].replace('${archiveSchemaSql}',()=>archiveSchemaSql).replace('${EMPLOYEE_TRANSFER_SCHEMA}',()=>EMPLOYEE_TRANSFER_SCHEMA).replace('${CDIR_DELETION_SCHEMA}',()=>CDIR_DELETION_SCHEMA).replace('${CDIR_CHANGE_SCHEMA}',()=>CDIR_CHANGE_SCHEMA);
+  const sql=source.match(/await applySchemaMigration\(pool,`([\s\S]*?)`,\[repairLegacySessionDefaults,initializeLoginHistory\]\)/)[1].replace('${archiveSchemaSql}',()=>archiveSchemaSql).replace('${employeeLoginSchema}',()=>employeeLoginSchema).replace('${EMPLOYEE_TRANSFER_SCHEMA}',()=>EMPLOYEE_TRANSFER_SCHEMA).replace('${CDIR_DELETION_SCHEMA}',()=>CDIR_DELETION_SCHEMA).replace('${CDIR_CHANGE_SCHEMA}',()=>CDIR_CHANGE_SCHEMA);
   const client={query:(sql,args)=>{
     if(sql==='SELECT pg_advisory_xact_lock(783,1)')return Promise.resolve({rows:[]});
     if(!args&&sql.includes(';'))return db.exec(sql);

@@ -15,6 +15,7 @@ import {telegramNotificationText,telegramReportText} from './telegram-message-fo
 import {groupCurrentUserSessions} from './single-login.mjs';
 import {registerHourlyBreakdownPreview} from './hourly-breakdown-preview.mjs';
 import {hourlyBreakdownSiteSchedules} from './hourly-breakdown-schedule.mjs';
+import {employeeLoginHandler,employeeLoginSchema,blockedMessage} from './employee-login.mjs';
 import {registerInactiveUsers} from './inactive-users.mjs';
 import {prepareHrCredentials} from './hr-credentials.mjs';
 import {hrAccessManagementRequested} from './hr-permissions.mjs';
@@ -992,6 +993,7 @@ async function migrate(){
     CREATE INDEX IF NOT EXISTS auth_sessions_created_at_idx ON auth_sessions (created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS auth_sessions_public_id_idx ON auth_sessions (session_public_id);
     CREATE INDEX IF NOT EXISTS auth_sessions_last_seen_idx ON auth_sessions (last_seen_at DESC);
+    ${employeeLoginSchema}
     CREATE TABLE IF NOT EXISTS user_session_activity (
       session_id TEXT PRIMARY KEY,
       actor_login TEXT NOT NULL DEFAULT '',
@@ -2647,7 +2649,7 @@ app.post('/api/login',async(req,res,next)=>{
     const username=String(req.body?.username||'').trim().toLowerCase();
     const password=String(req.body?.password||'');
     if(!username||!password)return res.status(400).json({error:'User name and password are required.'});
-    const {rows:userRows}=await authPool.query(`SELECT id,record_data FROM master_records WHERE master_name='Users & employees'`);
+    const {rows:userRows}=await authPool.query(`SELECT id,record_data,login_blocked FROM master_records WHERE master_name='Users & employees'`);
     // Filter by the submitted login before verifying any password hashes. A
     // scrypt verification is deliberately costly, so checking all employee
     // records here makes login scale linearly with the entire master and can
@@ -2666,6 +2668,7 @@ app.post('/api/login',async(req,res,next)=>{
     if(!matchingRows.length)return res.status(401).json({error:'Invalid employee first name or password.'});
     if(matchingRows.length>1)return res.status(409).json({error:'More than one account uses this login. A Super User must assign a unique Login name in Users & employees.'});
     const employeeRow=matchingRows[0];
+    if(employeeRow.login_blocked)return res.status(403).json({error:blockedMessage});
     const employee=employeeRow.record_data;
     const login=String(employee.login||userLoginCandidates(employee)[0]||username).trim();
     const identifiers=new Set([...userLoginCandidates(employee),login.toLowerCase(),username]);
@@ -8718,8 +8721,8 @@ app.get('/api/masters',requireSession,async(req,res,next)=>{
     }):'';
     if(etag&&typeof sendPrivateNotModified==='function'&&sendPrivateNotModified(req,res,etag))return;
     const readRows=()=>requestedMasters.length
-      ?pool.query('SELECT id, master_name, record_data FROM master_records WHERE master_name = ANY($1::text[]) ORDER BY created_at ASC',[requestedMasters])
-      :pool.query('SELECT id, master_name, record_data FROM master_records ORDER BY created_at ASC');
+      ?pool.query('SELECT id, master_name, record_data, login_blocked FROM master_records WHERE master_name = ANY($1::text[]) ORDER BY created_at ASC',[requestedMasters])
+      :pool.query('SELECT id, master_name, record_data, login_blocked FROM master_records ORDER BY created_at ASC');
     // Reuse the raw rows of the same committed master revision. Authorization
     // and site/role filtering below still run for each request. Only fixed,
     // frequently requested datasets use cache keys, bounding retained copies.
@@ -8742,7 +8745,7 @@ app.get('/api/masters',requireSession,async(req,res,next)=>{
         if(row.master_name==='Delayed Reason'&&!canViewDelayedReasons)continue;
         if(['HR User','HR Manager'].includes(req.session.assignedRole)?!isCdirMaster(row.master_name):!['Equipment master','LMV master','Repair type master','Breakdown Category','Breakdown Sub-Category','Delayed Reason'].includes(row.master_name))continue;
       }
-      const record=row.master_name==='Users & employees'?publicUserRecord(row.record_data):['Equipment master','LMV master'].includes(row.master_name)?equipmentMasterWithDoor(row.record_data):row.record_data;
+      const record=row.master_name==='Users & employees'?{...publicUserRecord(row.record_data),loginBlocked:row.login_blocked===true}:['Equipment master','LMV master'].includes(row.master_name)?equipmentMasterWithDoor(row.record_data):row.record_data;
       if(managerRecord&&['Equipment master','LMV master'].includes(row.master_name)){
         const equipmentSite=canonicalSiteName(record.currentLocation||record.site||record.location||'');
         if(!reportScopeIncludesSite(managerScope,equipmentSite))continue;
@@ -8927,6 +8930,8 @@ app.post('/api/masters/:master',requireSuper,async(req,res,next)=>{
   }catch(error){next(error)}
 });
 
+app.post('/api/masters/:master/:id/login-access',requireSuper,employeeLoginHandler(pool));
+
 app.post('/api/masters/:master/:id/password',requireSuper,async(req,res,next)=>{
   const client=await pool.connect();
   try{
@@ -9059,7 +9064,7 @@ app.put('/api/masters/:master/:id',requireSuper,async(req,res,next)=>{
       try{
         await client.query('BEGIN');
         const {rows}=await client.query(
-          'UPDATE master_records SET record_data=$1::jsonb WHERE id=$2 AND master_name=$3 RETURNING id,record_data',
+          'UPDATE master_records SET record_data=$1::jsonb WHERE id=$2 AND master_name=$3 RETURNING id,record_data,login_blocked',
           [JSON.stringify(storedRecord),id,master]
         );
         if(!rows.length){await client.query('ROLLBACK');return res.status(404).json({error:'Master record not found.'})}
@@ -9068,7 +9073,7 @@ app.put('/api/masters/:master/:id',requireSuper,async(req,res,next)=>{
         await revokeAuthorizationSessions(client,affectedLogins);
         await client.query('COMMIT');
         req.audit={eventType:'Master data',module:master,action:'Edit record',targetType:master,targetReference:String(storedRecord.login||storedRecord.employee||id),changedFields:auditChangedFields(previousRecord,storedRecord)};
-        return res.json({id:rows[0].id,...publicUserRecord(rows[0].record_data)});
+        return res.json({id:rows[0].id,...publicUserRecord(rows[0].record_data),loginBlocked:rows[0].login_blocked===true});
       }catch(error){
         await client.query('ROLLBACK').catch(()=>{});
         throw error;
@@ -9440,6 +9445,7 @@ app.use('/app-assets',(_req,res)=>{
 app.use(express.static(staticRoot));
 app.get(/^(?!\/api).*/,(_req,res)=>res.sendFile(path.join(staticRoot,'index.html')));
 app.use((error,req,res,next)=>{
+  if(error.code==='PL403')return res.status(403).json({error:blockedMessage});
   if(error.code==='TELEGRAM_MEMBERSHIP_REQUIRED'){
     req.audit=false;
     return res.status(403).json({error:error.message,code:error.code});

@@ -193,3 +193,23 @@ header > button.modal-back-button { display: inline-flex; align-items: center; j
 
 /* Inside Caliber One the tabs open the other applications; one sign-in opens them all. */
 .in-caliber-one .login-tender-link,.in-caliber-one .login-mis-link,.in-caliber-one .login-hr-link,.in-caliber-one .login-diesel-link{display:none!important}
+
+.employee-login-filter {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid #ccd6ee;
+  border-radius: 8px;
+  background: white;
+  color: #25345d;
+}
+.employee-login-status {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-weight: 700;
+  color: #11643d;
+  background: #def7e9;
+}
+.employee-login-status.blocked { color: #a32b32; background: #ffe8eb; }
+.row-actions button.activate-login { color: #11643d; border-color: #97d5b2; }
+.row-actions button:disabled { opacity: .5; cursor: not-allowed; }
