@@ -22,6 +22,8 @@ test("navigation, breadcrumb, page title and access checkboxes render the label"
   assert.match(source, /<b>\{navigationLabel\(active\)\}<\/b><\/>\}/);
   // The breadcrumb's Dashboard is a link from every page for whoever may open the Dashboard.
   assert.match(source, /\{canOpenAdminPage\("Dashboard"\) && <button type="button" className="crumb-dashboard"[^\n]*selectMenu\("Dashboard"\); \}\}>\{navigationLabel\("Dashboard"\)\}<\/button>\}/);
+  // The Production, Maintenance and MIS header does the same, and returns a scrolled Dashboard to its top.
+  assert.match(source, /<button data-nav="dashboard"[^\n]*?onClick=\{\(\) => \{ window\.scrollTo\(\{top: 0\}\); setSection\("dashboard"\); \}\}>/);
   // WhatsApp menu icons carry the navigation label as their name and tooltip.
   assert.match(source, /labelFor=\{navigationLabel\}/);
   assert.match(source, /<h1>\{navigationLabel\(type\)\}<\/h1>/);

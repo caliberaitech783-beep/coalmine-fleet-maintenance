@@ -42,6 +42,7 @@ test('the bell, sign out, search, avatar and theme switch are wired and styled e
   assert.match(main,/<button ref=\{triggerRef\} type="button" className=\{unread > 0 \? "ringing" : ""\} onClick=\{toggle\}[^>]*><BellRingIcon ringing=\{unread > 0\} \/>/);
   assert.equal((main.match(/aria-label="Sign out" className="sign-out-button">/g)||[]).length,3,'admin and operational headers, and the Info Pulse panel');
   assert.match(main,/<button type="button" onClick=\{logout\} aria-label="Sign out" title="Sign out" className="sign-out-button top-sign-out">/,'top bar while the navigation is folded');
+  assert.match(readFileSync(new URL('../src/topbar.css',import.meta.url),'utf8'),/\.normal-header-actions \.sign-out-button \.sign-out-label \{ max-width: none; opacity: 1; \}/,'the word shows without hovering for Production, Maintenance and MIS');
   assert.equal((main.match(/<DoorExitIcon \/><span className="sign-out-label">Sign out<\/span>/g)||[]).length,4);
   assert.match(main,/aria-label="Focus page smart search" title="Smart search" className="smart-search-button"[\s\S]*?<SearchScanIcon \/>/);
   assert.match(motion,/\.bell-ring-icon\.ringing \.bell-clapper \{ animation: bell-clap 2\.6s ease-in-out infinite; \}/);

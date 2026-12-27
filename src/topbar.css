@@ -1290,3 +1290,13 @@
   .top .crumb .page-back { flex: none; }
   .top .crumb .crumb-dashboard ~ * { display: none; }
 }
+
+/* Production, Maintenance and MIS header: Sign out always reads as a button, not a faint icon. */
+.normal-header-actions .sign-out-button { flex: none; border: 1px solid #7d3345; background: #3a1a24; color: #ffb4c0; }
+.normal-header-actions .sign-out-button .sign-out-label { max-width: none; opacity: 1; }
+.normal-header-actions .sign-out-button .door-exit-icon { width: 24px; }
+.normal-header-actions .sign-out-button:is(:hover, :focus-visible) { background: linear-gradient(135deg, #ff6b6b, #b81c3c); color: #fff; }
+@media (max-width: 700px) {
+  .normal-header-actions .sign-out-button { width: 32px; padding: 0; justify-content: center; }
+  .normal-header-actions .sign-out-button .sign-out-label { display: none; }
+}
