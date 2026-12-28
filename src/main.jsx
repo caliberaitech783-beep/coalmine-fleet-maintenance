@@ -12039,8 +12039,9 @@ function NotificationBell({ session, onOpenEntry }) {
   </>;
 }
 
-function Normal({ logout, requests, requestsLoaded = true, requestsError = "", requestsUpdatedAt = 0, session, onCreate, onUpdateRequest, onDeleteRequest, onDeleteRequests, onAddDailyRemark, onRefreshRequests, theme, toggleTheme, embedded = false }) {
+function Normal({ logout, maintenanceLive = null, requests: workflowRequests, requestsLoaded = true, requestsError = "", requestsUpdatedAt = 0, session, onCreate, onUpdateRequest, onDeleteRequest, onDeleteRequests, onAddDailyRemark, onRefreshRequests, theme, toggleTheme, embedded = false }) {
   const displayDate = (value) => typeof formatDisplayDate === "function" ? formatDisplayDate(value) : new Date(value).toLocaleDateString("en-GB").replaceAll("/", "-");
+  const requests = embedded && !requestsLoaded && maintenanceLive?.loaded ? maintenanceLive.records : workflowRequests;
   const mobileRole = session?.assignedRole || "Mobile User";
   const isGeneral = mobileRole === "General User";
   // Production's ordinary feed intentionally contains only that requester's
@@ -12235,6 +12236,11 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
     window.addEventListener("resize", updateToolbarOffset);
     return () => { observer.disconnect(); window.removeEventListener("resize", updateToolbarOffset); };
   }, [embedded, section, showRequestsMenu, isProduction, isMaintenance, isMis]);
+  // The live snapshot includes all open requests and idle vehicles, but only recent closures.
+  const needsHistory = tab === "history" || Boolean(vehicleHistoryTarget);
+  const live = isMaintenance && !requestsLoaded && !needsHistory ? maintenanceLive : null;
+  const maintenanceReady = requestsLoaded || live?.loaded;
+  const maintenanceError = live?.loaded ? live.error : requestsError || live?.error;
   const misWorkspaceRequests=useMemo(()=>requestsVisibleToMisWorkspace(requests,isMis),[requests,isMis]);
   const misDashboardRequests=useMemo(()=>requestsVisibleToMisWorkspace(dashboardRequests,isMis),[dashboardRequests,isMis]);
   const siteRequests=useMemo(()=>!embedded&&isMaintenance?recordsForSite(requests,assignedLocation):misWorkspaceRequests,[embedded,isMaintenance,requests,assignedLocation,misWorkspaceRequests]);
@@ -12263,7 +12269,7 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
       {!embedded&&section==="hr-leave"&&<HrLeaveWorkspace token={session?.token||authToken}/>}
       {!embedded&&!showDashboardMenu&&!showDirectoryMenu&&!showRequestsMenu&&!showReportsMenu&&!showTicketsMenu&&<section className="panel"><h2>No menus assigned</h2><p>Contact your administrator to enable access.</p></section>}
       {(embedded||section==="profile")&&showRequestsMenu&&<div ref={operationalWorkspaceRef} data-operational={isProductionWorker || isMaintenance || isMis ? "true" : undefined} data-active-tab={tab} className={`mobile-workspace${isMaintenance ? " maintenance-workspace" : ""}`}>
-      {vehicleHistoryTarget && isMaintenance ? <VehicleRepairHistoryPage vehicle={vehicleHistoryTarget} rows={requestRows} onBack={() => setVehicleHistoryTarget(null)} /> : <>
+      {vehicleHistoryTarget && isMaintenance && !requestsLoaded ? <><button type="button" onClick={() => setVehicleHistoryTarget(null)}>Back to requests</button><RequestDataState error={requestsError} retry={refreshWorkspace} /></> : vehicleHistoryTarget && isMaintenance ? <VehicleRepairHistoryPage vehicle={vehicleHistoryTarget} rows={requestRows} onBack={() => setVehicleHistoryTarget(null)} /> : <>
       <div className="welcome workspace-hero"><div className="workspace-hero-intro"><div><small>{dateLabel}</small><h1>{isGeneral ? "Requests" : isProduction ? "Production Maintenance Request" : isMaintenance ? "Maintenance workspace" : "MIS Verification"}</h1><p>{isGeneral ? "View requests for your assigned location." : isProduction ? "Create and view your requests." : isMaintenance ? "Edit, close and manage maintenance requests." : "Verify closed requests and record first-trip completion."}</p></div><Wrench /></div>
       <div className="mobile-tabs" role="tablist">
         {showRequestsMenu&&canSeeRequestMenu("View requests")&&<button data-nav="requests" className={tab === "requests" ? "active" : ""} onClick={() => setTab("requests")}>Requests</button>}
@@ -12278,15 +12284,17 @@ function Normal({ logout, requests, requestsLoaded = true, requestsError = "", r
       </div>
       {createdRequestRef && <div className="workflow-success-popup"><div className="hierarchy-save-message" role="status" aria-live="polite"><CheckCircle2 /><span>{createdRequestRef}</span><button type="button" aria-label="Dismiss request confirmation" onClick={() => setCreatedRequestRef("")}><X /></button></div></div>}
       {isProductionWorker && productionFirstTripRows.length > 0 && !firstTripReminderDismissed && tab !== "productionFirstTrip" && <div className="workflow-success-popup production-first-trip-popup first-trip-pending-alert"><div className="hierarchy-save-message" role="alert"><CheckCircle2 /><span>{productionFirstTripRows.length} vehicle/equipment first-trip entry pending after Maintenance made on road.{isProductionManager ? " Create request is locked until this is completed." : ""}</span><button type="button" className="primary" onClick={() => setTab("productionFirstTrip")}>Open</button><button type="button" className="first-trip-reminder-close" aria-label="Dismiss first-trip reminder" title="Close reminder" onClick={()=>setFirstTripReminderDismissed(true)}><X aria-hidden="true" /></button></div></div>}
+      {isMaintenance && !maintenanceReady && <RequestDataState error={maintenanceError} retry={refreshWorkspace} />}
+      {isMaintenance && maintenanceReady && maintenanceError && <ConnectionRecoveryNotice updatedAt={live?.updatedAt || requestsUpdatedAt} retry={refreshWorkspace} />}
       {isProduction && tab === "requests" && <><h3 className="sectiontitle">{workspaceReportTitles.requests}</h3><section className="panel table"><BreakdownTable rows={activeRequests} exportTitle={workspaceReportTitles.requests} showReadOnlyAction showMakeModel showReason showCreatedBy showBreakdownDays columnOrder={PRODUCTION_REQUEST_COLUMNS} showUserRole {...adminDeleteProps} /></section></>}
       {isProductionWorker && tab === "productionFirstTrip" && <><h3 className="sectiontitle">{workspaceReportTitles.productionFirstTrip}</h3><section className="panel"><MobileWorkflowTable rows={productionFirstTripRows} exportTitle={workspaceReportTitles.productionFirstTrip} showMakeModel showReason showClosedBy showClosedAt closedAtLabel="Closed date & time" closedTimeAfterStarted {...adminDeleteProps} showMeterData showProductionFirstTrip showActions actionsFirst onProductionFirstTrip={setProductionFirstTrip} /></section><h3 className="sectiontitle">Production and MIS First Trip Timing Report</h3><section className="panel"><MobileWorkflowTable rows={productionFirstTripReportRows} {...adminDeleteProps} exportTitle="Production and MIS First Trip Timing Report" showStatusFilter={false} showMakeModel showClosedBy showClosedAt closedAtLabel="Maintenance on-road time" showVerifiedBy showVerifiedAt showProductionFirstTrip showMeterData startedFirst /></section></>}
       {isGeneral && tab === "requests" && canSeeRequestMenu("View requests") && <><h3 className="sectiontitle">Active requests · Read only</h3><section className="panel table"><BreakdownTable rows={activeRequests} showMakeModel showReason showCreatedBy showBreakdownDays /></section></>}
-      {isMaintenance && tab === "requests" && <><h3 className="sectiontitle">{workspaceReportTitles.requests}</h3><section className="panel"><MobileWorkflowTable rows={activeRequests} exportTitle={workspaceReportTitles.requests} highlightLateAcceptance showMakeModel showReason showCreatedBy showComplaintAudio showMeterData showActions actionsFirst showAcceptanceStatus showEtc onFlagArrival={permissions.editRequests || permissions.closeRequests ? openArrivalFlag : null} onRemark={(row) => openMaintenanceAction(row, "remark")} onEdit={permissions.editRequests ? (row) => openMaintenanceAction(row, "edit") : null} onDelete={permissions.deleteRequests ? deleteRequest : null} canDeleteRow={canDeleteRow} onDeleteSelected={deleteSelectedRequests} showUserRole onVehicleHistory={setVehicleHistoryTarget} /></section></>}
-      {isMaintenance && tab === "close" && <><h3 className="sectiontitle">{workspaceReportTitles.close}</h3><section className="panel"><MobileWorkflowTable rows={activeRequests.filter((row) => (!row.verifiedAt || row.status==="Running BD") && (!row.acceptanceRequired || row.acceptedAt) && !isIdleVehicleRequest(row))} exportTitle={workspaceReportTitles.close} showAcceptedTime highlightLateAcceptance showMakeModel showCreatedBy showComplaintAudio showMeterData showActions actionsFirst showInProgressStatus showEtc onFlagArrival={permissions.editRequests || permissions.closeRequests ? openArrivalFlag : null} onRemark={(row) => openMaintenanceAction(row, "remark")} onClose={(row) => openMaintenanceAction(row, "close")} {...adminDeleteProps} onVehicleHistory={setVehicleHistoryTarget} /></section></>}
+      {isMaintenance && maintenanceReady && tab === "requests" && <><h3 className="sectiontitle">{workspaceReportTitles.requests}</h3><section className="panel"><MobileWorkflowTable rows={activeRequests} exportTitle={workspaceReportTitles.requests} highlightLateAcceptance showMakeModel showReason showCreatedBy showComplaintAudio showMeterData showActions actionsFirst showAcceptanceStatus showEtc onFlagArrival={permissions.editRequests || permissions.closeRequests ? openArrivalFlag : null} onRemark={(row) => openMaintenanceAction(row, "remark")} onEdit={permissions.editRequests ? (row) => openMaintenanceAction(row, "edit") : null} onDelete={permissions.deleteRequests ? deleteRequest : null} canDeleteRow={canDeleteRow} onDeleteSelected={deleteSelectedRequests} showUserRole onVehicleHistory={setVehicleHistoryTarget} /></section></>}
+      {isMaintenance && maintenanceReady && tab === "close" && <><h3 className="sectiontitle">{workspaceReportTitles.close}</h3><section className="panel"><MobileWorkflowTable rows={activeRequests.filter((row) => (!row.verifiedAt || row.status==="Running BD") && (!row.acceptanceRequired || row.acceptedAt) && !isIdleVehicleRequest(row))} exportTitle={workspaceReportTitles.close} showAcceptedTime highlightLateAcceptance showMakeModel showCreatedBy showComplaintAudio showMeterData showActions actionsFirst showInProgressStatus showEtc onFlagArrival={permissions.editRequests || permissions.closeRequests ? openArrivalFlag : null} onRemark={(row) => openMaintenanceAction(row, "remark")} onClose={(row) => openMaintenanceAction(row, "close")} {...adminDeleteProps} onVehicleHistory={setVehicleHistoryTarget} /></section></>}
       {isMis && tab === "requests" && <><h3 className="sectiontitle">{workspaceReportTitles.requests}</h3><section className="panel"><MobileWorkflowTable rows={visibleRows} exportTitle={workspaceReportTitles.requests} showMisPeople showMakeModel showReason showClosedAt closedAtLabel="Closed time" closedTimeAfterStarted showTurnaroundTime showMeterData startedFirst showActions onVerify={setVerifying} onMisFlag={permissions.verifyRequests ? setMisFlagging : null} showUserRole {...adminDeleteProps} /></section></>}
       {isMis && tab === "verify" && <><h3 className="sectiontitle">{workspaceReportTitles.verify}</h3><section className="panel"><MobileWorkflowTable rows={visibleRows} exportTitle={workspaceReportTitles.verify} showMisPeople showMakeModel showTurnaroundTime showMeterData showActions onVerify={setVerifying} onMisFlag={permissions.verifyRequests ? setMisFlagging : null} {...adminDeleteProps} /></section></>}
-      {tab === "history" && (!isGeneral || canSeeRequestMenu("Closed history")) && <><h3 className="sectiontitle">{workspaceReportTitles.history}</h3><section className="panel">{isProduction?<BreakdownTable {...adminDeleteProps} rows={historyRows} exportTitle={workspaceReportTitles.history} showReadOnlyAction showMakeModel showReason showCreatedBy showClosedBy showBreakdownDays showClosedAt />:<MobileWorkflowTable rows={historyRows} exportTitle={workspaceReportTitles.history} showStatusFilter={false} highlightLateAcceptance showMakeModel showReason showClosedBy showClosedAt={isMaintenance || isMis} closedAtLabel={closedHistoryClosingLabel} showVerifiedBy={isMis} showVerifiedAt={isMis} showTripCard={isMis} showMeterData showComplaintAudio={isMaintenance} showWorkCompletion={isMaintenance} showTurnaroundTime={isMis} startedFirst={isMis} startedLabel={isMis ? "Production date and time" : "Started"} onVehicleHistory={isMaintenance ? setVehicleHistoryTarget : null} lightweightHistory={isMaintenance} closingTimeSortMenu={isMaintenance} closedTimeAfterStarted {...adminDeleteProps} />}</section></>}
-{tab === "idle" && (!isGeneral || canSeeRequestMenu("Closed history")) && <><h3 className="sectiontitle">{workspaceReportTitles.idle}</h3><section className="panel"><MobileWorkflowTable rows={idleRows} exportTitle={workspaceReportTitles.idle} showMakeModel showReason showCreatedBy showTurnaroundTime showMeterData onVehicleHistory={isMaintenance ? setVehicleHistoryTarget : null} showActions={isMaintenance} onApproveIdle={isMaintenance ? setIdleApproval : null} {...adminDeleteProps} /></section></>}
+      {tab === "history" && (!isMaintenance || maintenanceReady) && (!isGeneral || canSeeRequestMenu("Closed history")) && <><h3 className="sectiontitle">{workspaceReportTitles.history}</h3><section className="panel">{isProduction?<BreakdownTable {...adminDeleteProps} rows={historyRows} exportTitle={workspaceReportTitles.history} showReadOnlyAction showMakeModel showReason showCreatedBy showClosedBy showBreakdownDays showClosedAt />:<MobileWorkflowTable rows={historyRows} exportTitle={workspaceReportTitles.history} showStatusFilter={false} highlightLateAcceptance showMakeModel showReason showClosedBy showClosedAt={isMaintenance || isMis} closedAtLabel={closedHistoryClosingLabel} showVerifiedBy={isMis} showVerifiedAt={isMis} showTripCard={isMis} showMeterData showComplaintAudio={isMaintenance} showWorkCompletion={isMaintenance} showTurnaroundTime={isMis} startedFirst={isMis} startedLabel={isMis ? "Production date and time" : "Started"} onVehicleHistory={isMaintenance ? setVehicleHistoryTarget : null} lightweightHistory={isMaintenance} closingTimeSortMenu={isMaintenance} closedTimeAfterStarted {...adminDeleteProps} />}</section></>}
+{tab === "idle" && (!isMaintenance || maintenanceReady) && (!isGeneral || canSeeRequestMenu("Closed history")) && <><h3 className="sectiontitle">{workspaceReportTitles.idle}</h3><section className="panel"><MobileWorkflowTable rows={idleRows} exportTitle={workspaceReportTitles.idle} showMakeModel showReason showCreatedBy showTurnaroundTime showMeterData onVehicleHistory={isMaintenance ? setVehicleHistoryTarget : null} showActions={isMaintenance} onApproveIdle={isMaintenance ? setIdleApproval : null} {...adminDeleteProps} /></section></>}
       {isMaintenance && idleApproval && <ManagerIdleConfirmation request={idleApproval} action="approve" close={() => setIdleApproval(null)} onConfirm={(row) => onUpdateRequest(row.ref, {}, "ideal-onroad")} />}
       </>}
       </div>}
@@ -12614,7 +12622,7 @@ function App() {
         if ([401, 403].includes(error.status)) {
           responseCache.etag = "";
           setRequests([]);
-          setRequestState({token: session.token, loaded: false, updatedAt: 0, error: error.message});
+          setRequestState({token: session.token, loaded: false, denied: true, updatedAt: 0, error: error.message});
         } else {
           setRequestState((current) => ({ ...current, token: session.token, error: error.message || "Could not load requests" }));
         }
@@ -12626,6 +12634,26 @@ function App() {
   };
   const requestsLoaded = requestState.token === session?.token && requestState.loaded;
   const requestsError = requestState.token === session?.token ? requestState.error : "";
+  // Admin workspaces normally wait for the entire workflow history and all remarks.
+  // Read the smaller, server-scoped live snapshot until that first full load succeeds.
+  const [maintenanceSnapshot, setMaintenanceSnapshot] = useState(null);
+  const maintenanceLoader = useRef(null);
+  const needMaintenanceLive = session?.role === "super" && selectedOperationalRole === "Maintenance User"
+    && !requestsLoaded && !requestState.denied;
+  const maintenanceLive = needMaintenanceLive && maintenanceSnapshot?.token === session?.token ? maintenanceSnapshot : null;
+  useEffect(() => {
+    if (!needMaintenanceLive || !session?.token) return;
+    const loader = createDashboardRequestLoader({onState: setMaintenanceSnapshot});
+    maintenanceLoader.current = loader;
+    const stop = watchRequestRefresh(() => loader.load(session.token), {win: window, doc: document, initial: true});
+    return () => {
+      stop();
+      loader.cancel();
+      maintenanceLoader.current = null;
+      setMaintenanceSnapshot(null);
+    };
+  }, [needMaintenanceLive, session?.token]);
+  const refreshOperationalRequests = () => Promise.all([loadRequests(), maintenanceLoader.current?.load(session.token)]);
   const dashboardRequestsCurrent = dashboardRequestState.token === session?.token;
   const dashboardRequestsLoaded = dashboardRequestsCurrent && dashboardRequestState.loaded;
   const dashboardRequestsError = dashboardRequestState.token === session?.token ? dashboardRequestState.error : "";
@@ -12701,7 +12729,7 @@ function App() {
     }),
     updateRequest = async (reference, payload, action = "edit") => siteUpdateSafety.runWrite(async () => {
       const endpoint = action === "breakdown-responsibility" ? `/api/requests/${encodeURIComponent(reference)}/breakdown-responsibility` : action === "delayed-reason" ? `/api/requests/${encodeURIComponent(reference)}/delayed-reason` : action === "close" ? `/api/requests/${encodeURIComponent(reference)}/close` : action === "verify" ? `/api/requests/${encodeURIComponent(reference)}/verify` : action === "production-first-trip" ? `/api/requests/${encodeURIComponent(reference)}/production-first-trip` : action === "ideal-onroad" ? `/api/requests/${encodeURIComponent(reference)}/ideal-onroad` : action === "idle-cancel" ? `/api/requests/${encodeURIComponent(reference)}/idle-cancel` : action === "arrival-flag" ? `/api/requests/${encodeURIComponent(reference)}/arrival-flag` : action === "mis-flag" ? `/api/requests/${encodeURIComponent(reference)}/mis-flag` : `/api/requests/${encodeURIComponent(reference)}`;
-      const before = requests.find((row) => row.ref === reference) || {ref: reference};
+      const before = requests.find((row) => row.ref === reference) || maintenanceLive?.records.find((row) => row.ref === reference) || {ref: reference};
       const confirmUncertainWrite = async () => {
         try {
           const refreshed = await loadRequests();
@@ -12899,7 +12927,7 @@ function App() {
   ) : renderedActive === "Audit Trail" ? (
     <AuditTrailPage session={session} />
   ) : operationalSession ? (
-    <Normal embedded requests={requests} requestsLoaded={requestsLoaded} requestsError={requestsError} requestsUpdatedAt={requestState.updatedAt} onCreate={addRequest} onUpdateRequest={updateRequest} onDeleteRequest={deleteRequest} onDeleteRequests={deleteRequestsBulk} onAddDailyRemark={addDailyRemark} onRefreshRequests={loadRequests} session={operationalSession} logout={logout} theme={theme} toggleTheme={toggleTheme} />
+    <Normal embedded maintenanceLive={maintenanceLive} requests={requests} requestsLoaded={requestsLoaded} requestsError={requestsError} requestsUpdatedAt={requestState.updatedAt} onCreate={addRequest} onUpdateRequest={updateRequest} onDeleteRequest={deleteRequest} onDeleteRequests={deleteRequestsBulk} onAddDailyRemark={addDailyRemark} onRefreshRequests={refreshOperationalRequests} session={operationalSession} logout={logout} theme={theme} toggleTheme={toggleTheme} />
   ) : whatsappNav.some(([name]) => name === renderedActive) ? (
     <WhatsAppReport type={renderedActive} requests={requests} />
   ) : (
@@ -12907,7 +12935,7 @@ function App() {
   ), [
     renderedActive, renderedReportCategory, adminPermissions, renderedBreakdownFleetFilter, renderedBreakdownFleetSites,
     renderedEquipmentCategory, renderedEquipmentFilter, renderedEquipmentLocation, renderedEquipmentLocations, profileDesignationKey,
-    profileLocation, requests, requestsError, requestsLoaded, requestState.updatedAt, dashboardRequestState, dashboardRequestsError, dashboardRequestsLoaded, responsiveMobile,
+    profileLocation, requests, requestsError, requestsLoaded, maintenanceLive, requestState.updatedAt, dashboardRequestState, dashboardRequestsError, dashboardRequestsLoaded, responsiveMobile,
     session, theme,
   ]);
   // Caliber One: HR Pulse sent a person who is not signed in to Pulse; HR Pulse shows its own sign-in.
