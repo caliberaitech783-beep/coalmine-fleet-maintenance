@@ -1,3 +1,4 @@
+import {singleProbe,backoff} from './probe-control.mjs';
 import {lockBodyScroll} from './body-scroll-lock.mjs';
 import {buildClosureFollowupReport} from './closure-followup-report.mjs';
 import {categoryLabel,categoriesForRepairType,subCategoriesForCategory,requestCategoryLabel} from '../repair-classification.mjs';
@@ -11880,7 +11881,7 @@ function NotificationBell({ session, onOpenEntry }) {
     itemsRevisionRef.current = "";
     dismissedResolvedRef.current = readDismissedResolvedTickets(session);
     setItems([]); setAlerts([]); setResolvedTicketAlerts([]); setOpen(false); setSiteFilter(""); setCategoryFilter("");
-    let known = null, timer;
+    let known = null, timer, failures = 0;
     const showResolvedTicketAlerts = (candidates) => {
       const eligible = candidates.filter((item) => isResolvedTicketNotification(item) && !item.isRead && !dismissedResolvedRef.current.has(String(item.id)));
       if (!eligible.length) return;
@@ -11903,6 +11904,7 @@ function NotificationBell({ session, onOpenEntry }) {
         const next = await response.json();
         if (!Array.isArray(next)) throw new Error("Invalid notification list");
         if (controller.signal.aborted) return;
+        failures = 0;
         const fresh = track(next);
         known = next.map((item) => String(item.id)).join(",");
         const revision = JSON.stringify(next);
@@ -11920,7 +11922,7 @@ function NotificationBell({ session, onOpenEntry }) {
       } catch (error) {
         if (controller.signal.aborted) return;
         console.warn("Notification refresh failed; retaining the last successful list.", error);
-        delay = 5000;
+        delay = backoff(++failures);
       }
       if (!controller.signal.aborted) timer = window.setTimeout(load, delay);
     };
@@ -12455,7 +12457,7 @@ function App() {
   useEffect(()=>{
     if(!session?.token)return;
     const controller=new AbortController();
-    const check=()=>{void fetch('/api/session-status',{cache:'no-store',headers:{Authorization:`Bearer ${session.token}`},signal:controller.signal}).catch(()=>{});};
+    const check=singleProbe(()=>fetch('/api/session-status',{cache:'no-store',headers:{Authorization:`Bearer ${session.token}`},signal:controller.signal}));
     // Feature requests already detect an expired session immediately. Keep
     // this fallback probe gentle so every open tab does not create continuous
     // authentication traffic or compete with operational page requests.

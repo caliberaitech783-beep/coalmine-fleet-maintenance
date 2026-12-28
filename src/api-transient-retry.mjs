@@ -67,7 +67,11 @@ function aborted(init) {
  */
 export async function fetchWithTransientRetry(performFetch, input, init, { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), onRetry = () => {} } = {}) {
   const method = requestMethod(input, init);
-  const retryable = isApiUrl(input) && isReadOnlyMethod(method);
+  // These two background loops already schedule their next check. Retrying
+  // inside each check multiplies traffic during a connection outage.
+  const path=(typeof input==='string'?input:input?.url||'').split('?')[0];
+  const retryable = isApiUrl(input) && isReadOnlyMethod(method)
+    && path!=='/api/session-status' && path!=='/api/notifications';
   let attempt = 0;
   for (;;) {
     let response;

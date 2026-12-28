@@ -27,7 +27,7 @@ export function createNotificationFeed(pool, { timeoutMs = 25000 } = {}) {
     })().finally(() => { connecting = null; });
     return connecting;
   };
-  return async function subscribe(login, response) {
+  return async function subscribe(login, response, deadline = Infinity) {
     let listening = true;
     try { await ensure(); } catch { listening = false; }
     let resolve;
@@ -36,7 +36,9 @@ export function createNotificationFeed(pool, { timeoutMs = 25000 } = {}) {
     subscribers.set(login, callbacks);
     const wake = () => resolve();
     callbacks.add(wake);
-    const timer = setTimeout(wake, listening ? timeoutMs : 5000);
+    // Queue and LISTEN setup time count against the same wait budget.
+    const remaining = Math.max(0, deadline - Date.now());
+    const timer = setTimeout(wake, Math.min(remaining, listening ? timeoutMs : 5000));
     response.on('close', wake);
     if (response.destroyed) wake();
     return {

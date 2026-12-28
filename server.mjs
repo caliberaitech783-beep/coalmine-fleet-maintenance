@@ -1,3 +1,5 @@
+import {createReliabilityMonitor} from './pulse-reliability.mjs';
+import {createProbeLane,probeFailure} from './session-probes.mjs';
 import {coalesceSessionActivity} from './session-activity-coalescing.mjs';
 import {seedRepairClassificationMasters} from './repair-classification-seed.mjs';
 import {REPAIR_TYPES,isRepairType,repairTypeKey} from './repair-classification.mjs';
@@ -206,10 +208,18 @@ app.use(compression({
     return compression.filter(req,res);
   }
 }));
+const reliability=createReliabilityMonitor();
 const slowRequestThresholdMs=Math.max(250,Number(process.env.SLOW_REQUEST_THRESHOLD_MS||1000));
 app.use((req,res,next)=>{
   const startedAt=process.hrtime.bigint();
+  if(req.path==='/api/notifications')req.notificationDeadline=Date.now()+20_000;
   if(req.method==='GET'&&req.path==='/api/requests')req.feedDeadline=Date.now()+28_000;
+  if(req.path.startsWith('/api/')&&req.path!=='/api/health'){
+    res.once('close',()=>{
+      const elapsed=Number(process.hrtime.bigint()-startedAt)/1e6;
+      reliability.record(res.writableFinished?res.statusCode:0,requestWorkDuration(elapsed,req.notificationWaitMs));
+    });
+  }
   const originalEnd=res.end;
   res.end=function(...args){
     const durationMs=Number(process.hrtime.bigint()-startedAt)/1e6;
@@ -365,6 +375,7 @@ const pool=protectDeletionPool(rawPool);
 const warmPoolOptions={idleTimeoutMillis:600000,keepAlive:true,keepAliveInitialDelayMillis:30000};
 const rawAuthPool=new Pool({connectionString:connectionString||undefined,ssl:databaseSsl,max:3,connectionTimeoutMillis:10000,...warmPoolOptions});
 const authPool=protectDeletionPool(rawAuthPool);
+const probeLane=createProbeLane();
 // Owner rule (15 Nov 2026): a sign-in that refused its location cannot use Pulse. One small
 // read per sign-in on the sign-in pool, then remembered, so the busy main pool is not touched.
 const signInLocationGuard=createSignInLocationGuard(authPool);
@@ -487,6 +498,7 @@ function selectDashboardReadPool(req,res,next){
 app.use(selectDashboardReadPool);
 const backgroundPollGate=createBackgroundPollGate();
 app.use(backgroundPollGate.middleware);
+let initializationComplete=false;
 let databaseReady=false;
 let cdirRosterRevision=null;
 let databaseError='Database initialization is pending.';
@@ -2999,11 +3011,11 @@ async function requireSuper(req,res,next){
 app.post('/api/session-heartbeat',async(req,res,next)=>{
   try{
     const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'').trim();
-    if(!await authSessionStore.get(token))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
+    if(!await probeLane.run(()=>authSessionStore.get(token)))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
     req.audit=false;
-    await authSessionStore.touch(token,sessionActivityDetails(req));
+    await probeLane.run(()=>authSessionStore.touch(token,sessionActivityDetails(req)));
     res.status(204).end();
-  }catch(error){next(error)}
+  }catch(error){probeFailure(error,res,next)}
 });
 registerSignInLocationRoute(app,{pool:authPool,readSession:token=>authSessionStore.get(token)});
 
@@ -3012,9 +3024,9 @@ app.get('/api/session-status',async(req,res,next)=>{
  req.audit=false;res.set('Cache-Control','no-store');
  try{
   const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'').trim();
-  if(!await authSessionStore.get(token))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
+  if(!await probeLane.status(token,()=>authSessionStore.get(token)))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
   res.status(204).end();
- }catch(error){next(error)}
+ }catch(error){probeFailure(error,res,next)}
 });
 app.get('/api/session-messages',requireSession,async(req,res,next)=>{
   try{
@@ -3960,7 +3972,14 @@ app.post('/api/whatsapp-alert-history',requireSuper,async(req,res,next)=>{
 
 app.get('/api/health',async(_req,res)=>{
   try{
+    res.set('Cache-Control','no-store');
+    if(!initializationComplete)return res.status(503).json({status:'starting',commit:deploymentSha,scheduledJobsEnabled});
     const result=await pool.query('SELECT NOW() AS database_time');
+    // Only deployment checks exercise all pools. Regular probes remain cheap.
+    if(_req.query.deployment || _req.query['deploy-recovery']){
+      await Promise.all([authPool.query('SELECT session_id FROM user_current_sessions LIMIT 1'),
+        dashboardReadPool.query('SELECT reference FROM maintenance_requests LIMIT 1')]);
+    }
     databaseReady=true;
     databaseError='';
     res.json({
@@ -3968,7 +3987,7 @@ app.get('/api/health',async(_req,res)=>{
       crmAdminLockPolicyPaused:ADMIN_LOCK_POLICY_PAUSED,
       oemEmailSchedule:{enabled:scheduledJobsEnabled,mailConfigured:ticketEmailConfiguration().configured,timeZone:'Asia/Kolkata',hour:17},
       cdirRosterRevision,
-      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},backgroundPolls:backgroundPollGate.stats,masterReadCache:masterReadCache.stats,fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
+      performance:{apiLast15Minutes:reliability.snapshot(),sessionProbes:probeLane.stats,databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},backgroundPolls:backgroundPollGate.stats,masterReadCache:masterReadCache.stats,fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
     });
   }catch(error){
     databaseReady=false;
@@ -6648,7 +6667,7 @@ app.get('/api/notifications',requireSession,async(req,res,next)=>{
     scheduleMaintenanceReminderNotifications();
     const login=String(req.session.login||'').trim().toLowerCase();
     // Subscribe before reading: an insert between the read and wait cannot be lost.
-    if(req.query.wait==='1')subscription=await waitForNotification(login,res);
+    if(req.query.wait==='1')subscription=await waitForNotification(login,res,req.notificationDeadline);
     const read=()=>notificationReadLane(async()=>{
       if(res.destroyed)return [];
       const {rows}=await retryDatabaseRead(()=>pool.query(`WITH recent AS MATERIALIZED (
@@ -6774,11 +6793,12 @@ app.patch('/api/notifications/read',requireSession,async(req,res,next)=>{
   }catch(error){next(error)}
 });
 
+// Large attachment flags must not fetch inline media from TOAST. Empty jsonb arrays fit in 8 bytes; compare small values exactly.
 const requestProjection=`archived_at AS "archivedAt", linked_request_references AS "linkedRequestReferences", issues, to_char(running_bd_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "runningBdAt", reference AS ref, request_shift AS "requestShift", equipment_name AS equipment, equipment_group AS "equipmentGroup", door_number AS door,
   to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "createdAt",
   to_char(in_progress_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "inProgressAt", in_progress_by AS "inProgressBy",
-  registration_number AS reg, chassis_number AS chassis, driver_name AS "driverName", driver_name_source AS "driverNameSource", superior_name AS superior, site, category, classification, sub_category AS "subCategory", complaint, (complaint_audio <> '') AS "complaintAudioAvailable", complaint_language AS "complaintLanguage", maintenance_work_language AS "maintenanceWorkLanguage",
-  (complaint_media <> '[]'::jsonb) AS "complaintMediaAvailable",
+  registration_number AS reg, chassis_number AS chassis, driver_name AS "driverName", driver_name_source AS "driverNameSource", superior_name AS superior, site, category, classification, sub_category AS "subCategory", complaint, (octet_length(complaint_audio)>0) AS "complaintAudioAvailable", complaint_language AS "complaintLanguage", maintenance_work_language AS "maintenanceWorkLanguage",
+  (CASE WHEN pg_column_size(complaint_media)>16 THEN TRUE ELSE complaint_media <> '[]'::jsonb END) AS "complaintMediaAvailable",
   vehicle_idle AS "vehicleIdle",to_char(started_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS start,
   to_char(accepted_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "acceptedAt", accepted_by AS "acceptedBy", acceptance_required AS "acceptanceRequired",
   to_char(arrival_flagged_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "arrivalFlaggedAt", arrival_flagged_by AS "arrivalFlaggedBy", arrival_flag_remark AS "arrivalFlagRemark",
@@ -6788,11 +6808,11 @@ const requestProjection=`archived_at AS "archivedAt", linked_request_references 
   to_char(ideal_requested_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "idealRequestedAt",
   ideal_requested_by AS "idealRequestedBy",to_char(ideal_approved_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "idealApprovedAt",ideal_approved_by AS "idealApprovedBy",
   to_char(closed_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "closedAt",
-  oem_responsibility_history AS "oemResponsibilityHistory", oem_responsibility AS "oemResponsibility", closed_by AS "closedBy", maintenance_work AS "maintenanceWork", (maintenance_audio <> '') AS "maintenanceAudioAvailable", delayed_reason AS "delayedReason", to_char(expected_completion_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI') AS "expectedCompletionAt", (expected_completion_changed_at IS NOT NULL) AS "expectedCompletionChangeUsed", verification_status AS "verificationStatus",
+  oem_responsibility_history AS "oemResponsibilityHistory", oem_responsibility AS "oemResponsibility", closed_by AS "closedBy", maintenance_work AS "maintenanceWork", (octet_length(maintenance_audio)>0) AS "maintenanceAudioAvailable", delayed_reason AS "delayedReason", to_char(expected_completion_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI') AS "expectedCompletionAt", (expected_completion_changed_at IS NOT NULL) AS "expectedCompletionChangeUsed", verification_status AS "verificationStatus",
   to_char(verified_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "verifiedAt",
   verified_by AS "verifiedBy", first_trip_done AS "firstTripDone",
   to_char(first_trip_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') AS "firstTripAt",
-  first_trip_by AS "firstTripBy", (first_trip_card_image <> '') AS "firstTripCardUploaded",
+  first_trip_by AS "firstTripBy", (octet_length(first_trip_card_image)>0) AS "firstTripCardUploaded",
   first_trip_remark AS "firstTripRemark",
   (SELECT to_char(pfta.production_first_trip_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') FROM production_first_trip_acceptances pfta WHERE pfta.request_reference=maintenance_requests.reference) AS "productionFirstTripAt",
   COALESCE((SELECT pfta.production_first_trip_by FROM production_first_trip_acceptances pfta WHERE pfta.request_reference=maintenance_requests.reference),'') AS "productionFirstTripBy",
@@ -6800,8 +6820,8 @@ const requestProjection=`archived_at AS "archivedAt", linked_request_references 
   COALESCE((SELECT pfta.production_first_trip_remark FROM production_first_trip_acceptances pfta WHERE pfta.request_reference=maintenance_requests.reference),'') AS "productionFirstTripRemark",
   meter_type AS "meterType", opening_meter_reading AS "openingMeterReading",
   opening_meter_readings AS "openingMeterReadings", closing_meter_readings AS "closingMeterReadings",
-  (opening_meter_file <> '') AS "openingMeterFileUploaded", opening_meter_file_name AS "openingMeterFileName",
-  closing_meter_reading AS "closingMeterReading", (closing_meter_file <> '') AS "closingMeterFileUploaded",
+  (octet_length(opening_meter_file)>0) AS "openingMeterFileUploaded", opening_meter_file_name AS "openingMeterFileName",
+  closing_meter_reading AS "closingMeterReading", (octet_length(closing_meter_file)>0) AS "closingMeterFileUploaded",
   closing_meter_file_name AS "closingMeterFileName"`;
 
 // Lifecycle drilldowns display completion work, so retain the saved description.
@@ -9582,6 +9602,11 @@ async function initializeDatabase(){
     await dieselSharedSignIn.initialize()
       .catch(error=>console.error('Diesel sign-in initialization failed:',error.message));
     await misCredentialIdentity.initialize();
+    // The HR validation subquery and revocation paths look up grants by session,
+    // while the primary key indexes only grant_hash. Build outside the schema transaction.
+    await withStatementTimeout(pool,0,client=>client.query(`CREATE INDEX CONCURRENTLY IF NOT EXISTS pulse_grants_session_application_idx
+      ON application_identity_grants(session_token,application,user_id)`))
+      .catch(error=>console.error('Grant index unavailable; retaining original access checks.',error.message));
     await misLoginHandoff.initialize();
     await caliberOneSignIn.initialize();
     databaseReady=true;
@@ -9617,6 +9642,7 @@ async function initializeDatabase(){
         reason:`Owner request 22-09-2026. Before: Audit Trail ${result.before.auditDays}, WhatsApp ${result.before.whatsappDays}, notifications ${result.before.notificationDays} days (0 = off).`});
     }).catch(error=>console.error('Applying the requested log clean-up settings failed.',error));
     await appendBackendProcessAudit({module:'Cloud deployment',action:'Start application runtime',targetReference:deploymentSha||'Unknown commit',reason:`Database migration completed; scheduled jobs ${scheduledJobsEnabled?'enabled':'disabled'}.`});
+    initializationComplete=true;
     console.log('Database initialization completed.');
     if(scheduledJobsEnabled){
       const startupJobs=[
@@ -9639,6 +9665,7 @@ async function initializeDatabase(){
     }
   }catch(error){
     databaseReady=false;
+    initializationComplete=false;
     databaseError=error instanceof Error?error.message:'Database initialization failed.';
     console.error('Database initialization failed; retrying in 30 seconds.',error);
     setTimeout(initializeDatabase,30000);

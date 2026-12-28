@@ -247,6 +247,9 @@ jobs:
         shell: bash
         run: node scripts/verify-telegram-membership-readiness.mjs
 
+      - name: Check production and staging database readiness before swap
+        run: node scripts/pulse-release-readiness.mjs
+
       - name: Swap staging into production with automatic rollback
         shell: bash
         run: |
@@ -264,10 +267,10 @@ jobs:
               HEALTH_RESPONSE="$response" EXPECTED_COMMIT="$DEPLOY_SHA" node -e "const h=JSON.parse(process.env.HEALTH_RESPONSE); if(h.status!=='ok'||h.database!=='connected'||h.commit!==process.env.EXPECTED_COMMIT||h.scheduledJobsEnabled!==true) process.exit(1)"; then
               page="$(curl --fail --silent --show-error --max-time 20 "${LIVE_URL}/")"
               asset="$(printf '%s' "$page" | grep -oE 'src="/app-assets/[^"]+\.js"' | head -1 | cut -d'"' -f2)"
-              test -n "$asset"
-              curl --compressed --fail --silent --show-error --max-time 20 --output /dev/null "${LIVE_URL}${asset}"
-              echo "Production verified at ${DEPLOY_SHA}: ${response}"
-              exit 0
+              if test -n "$asset" && curl --compressed --fail --silent --show-error --max-time 20 --output /dev/null "${LIVE_URL}${asset}"; then
+                echo "Production verified at ${DEPLOY_SHA}: ${response}"
+                exit 0
+              fi
             fi
             sleep 5
           done
