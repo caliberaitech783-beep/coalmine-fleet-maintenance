@@ -203,7 +203,12 @@ export function installCaliberOneSignIn(app,{pool,requireSession,identity,misRed
   await pool.query('CREATE TABLE IF NOT EXISTS caliber_one_codes(code_hash TEXT PRIMARY KEY,application TEXT NOT NULL,challenge TEXT NOT NULL,state TEXT NOT NULL,grant_token TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL)');
   await pool.query('CREATE TABLE IF NOT EXISTS caliber_one_signins(parent_hash TEXT NOT NULL,application TEXT NOT NULL,session_token UUID NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
   await pool.query('CREATE INDEX IF NOT EXISTS caliber_one_signins_parent ON caliber_one_signins(parent_hash)');
-  await pool.query('ALTER TABLE caliber_one_signins ADD COLUMN IF NOT EXISTS parent_session UUID');
+  await pool.query(`DO $parent_column$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='caliber_one_signins'::regclass AND attname='parent_session' AND NOT attisdropped) THEN
+      SET LOCAL lock_timeout='2s';
+      ALTER TABLE caliber_one_signins ADD COLUMN IF NOT EXISTS parent_session UUID;
+    END IF;
+  END $parent_column$`);
   await pool.query('CREATE INDEX IF NOT EXISTS caliber_one_signins_session ON caliber_one_signins(session_token)');
  }};
 }

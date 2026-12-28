@@ -163,5 +163,10 @@ export function installPulseApplicationIdentity(app,{pool,sessionStore}){
    res.json({ok:true});
   });
  }
- return {handlers,hooks,issueGrant,attachPulseSessionGrant,profile:row=>pulseApplicationProfile(row,'MIS'),initialize:()=>pool.query(`CREATE TABLE IF NOT EXISTS application_identity_grants(grant_hash TEXT PRIMARY KEY,application TEXT NOT NULL,user_id BIGINT NOT NULL,credential_version TEXT NOT NULL,session_token UUID NOT NULL,expires_at TIMESTAMPTZ NOT NULL);CREATE INDEX IF NOT EXISTS application_identity_grants_expiry ON application_identity_grants(expires_at);CREATE TABLE IF NOT EXISTS application_login_attempts(key TEXT PRIMARY KEY,attempts INTEGER NOT NULL,created_at TIMESTAMPTZ NOT NULL);ALTER TABLE application_identity_grants ADD COLUMN IF NOT EXISTS pulse_session BOOLEAN NOT NULL DEFAULT false;`)};
+ return {handlers,hooks,issueGrant,attachPulseSessionGrant,profile:row=>pulseApplicationProfile(row,'MIS'),initialize:()=>pool.query(`CREATE TABLE IF NOT EXISTS application_identity_grants(grant_hash TEXT PRIMARY KEY,application TEXT NOT NULL,user_id BIGINT NOT NULL,credential_version TEXT NOT NULL,session_token UUID NOT NULL,expires_at TIMESTAMPTZ NOT NULL);CREATE INDEX IF NOT EXISTS application_identity_grants_expiry ON application_identity_grants(expires_at);CREATE TABLE IF NOT EXISTS application_login_attempts(key TEXT PRIMARY KEY,attempts INTEGER NOT NULL,created_at TIMESTAMPTZ NOT NULL);DO $grant_column$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='application_identity_grants'::regclass AND attname='pulse_session' AND NOT attisdropped) THEN
+   SET LOCAL lock_timeout='2s';
+   ALTER TABLE application_identity_grants ADD COLUMN IF NOT EXISTS pulse_session BOOLEAN NOT NULL DEFAULT false;
+ END IF;
+END $grant_column$;`)};
 }
