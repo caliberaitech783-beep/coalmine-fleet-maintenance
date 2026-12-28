@@ -1,3 +1,4 @@
+import {singleProbe,backoff} from './probe-control.mjs';
 import {lockBodyScroll} from './body-scroll-lock.mjs';
 import {buildClosureFollowupReport} from './closure-followup-report.mjs';
 import {categoryLabel,categoriesForRepairType,subCategoriesForCategory,requestCategoryLabel} from '../repair-classification.mjs';
@@ -12455,7 +12456,7 @@ function App() {
   useEffect(()=>{
     if(!session?.token)return;
     const controller=new AbortController();
-    const check=()=>{void fetch('/api/session-status',{cache:'no-store',headers:{Authorization:`Bearer ${session.token}`},signal:controller.signal}).catch(()=>{});};
+    const check=singleProbe(()=>fetch('/api/session-status',{cache:'no-store',headers:{Authorization:`Bearer ${session.token}`},signal:controller.signal}));
     // Feature requests already detect an expired session immediately. Keep
     // this fallback probe gentle so every open tab does not create continuous
     // authentication traffic or compete with operational page requests.

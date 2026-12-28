@@ -1,3 +1,4 @@
+import {createProbeLane,probeFailure} from './session-probes.mjs';
 import {coalesceSessionActivity} from './session-activity-coalescing.mjs';
 import {seedRepairClassificationMasters} from './repair-classification-seed.mjs';
 import {REPAIR_TYPES,isRepairType,repairTypeKey} from './repair-classification.mjs';
@@ -365,6 +366,7 @@ const pool=protectDeletionPool(rawPool);
 const warmPoolOptions={idleTimeoutMillis:600000,keepAlive:true,keepAliveInitialDelayMillis:30000};
 const rawAuthPool=new Pool({connectionString:connectionString||undefined,ssl:databaseSsl,max:3,connectionTimeoutMillis:10000,...warmPoolOptions});
 const authPool=protectDeletionPool(rawAuthPool);
+const probeLane=createProbeLane();
 // Owner rule (15 Nov 2026): a sign-in that refused its location cannot use Pulse. One small
 // read per sign-in on the sign-in pool, then remembered, so the busy main pool is not touched.
 const signInLocationGuard=createSignInLocationGuard(authPool);
@@ -2999,11 +3001,11 @@ async function requireSuper(req,res,next){
 app.post('/api/session-heartbeat',async(req,res,next)=>{
   try{
     const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'').trim();
-    if(!await authSessionStore.get(token))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
+    if(!await probeLane.run(()=>authSessionStore.get(token)))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
     req.audit=false;
-    await authSessionStore.touch(token,sessionActivityDetails(req));
+    await probeLane.run(()=>authSessionStore.touch(token,sessionActivityDetails(req)));
     res.status(204).end();
-  }catch(error){next(error)}
+  }catch(error){probeFailure(error,res,next)}
 });
 registerSignInLocationRoute(app,{pool:authPool,readSession:token=>authSessionStore.get(token)});
 
@@ -3012,9 +3014,9 @@ app.get('/api/session-status',async(req,res,next)=>{
  req.audit=false;res.set('Cache-Control','no-store');
  try{
   const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'').trim();
-  if(!await authSessionStore.get(token))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
+  if(!await probeLane.status(token,()=>authSessionStore.get(token)))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
   res.status(204).end();
- }catch(error){next(error)}
+ }catch(error){probeFailure(error,res,next)}
 });
 app.get('/api/session-messages',requireSession,async(req,res,next)=>{
   try{
@@ -3968,7 +3970,7 @@ app.get('/api/health',async(_req,res)=>{
       crmAdminLockPolicyPaused:ADMIN_LOCK_POLICY_PAUSED,
       oemEmailSchedule:{enabled:scheduledJobsEnabled,mailConfigured:ticketEmailConfiguration().configured,timeZone:'Asia/Kolkata',hour:17},
       cdirRosterRevision,
-      performance:{databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},backgroundPolls:backgroundPollGate.stats,masterReadCache:masterReadCache.stats,fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
+      performance:{sessionProbes:probeLane.stats,databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},backgroundPolls:backgroundPollGate.stats,masterReadCache:masterReadCache.stats,fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
     });
   }catch(error){
     databaseReady=false;
