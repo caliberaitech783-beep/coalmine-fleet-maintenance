@@ -1,3 +1,4 @@
+import {createReliabilityMonitor} from './pulse-reliability.mjs';
 import {createProbeLane,probeFailure} from './session-probes.mjs';
 import {coalesceSessionActivity} from './session-activity-coalescing.mjs';
 import {seedRepairClassificationMasters} from './repair-classification-seed.mjs';
@@ -207,11 +208,18 @@ app.use(compression({
     return compression.filter(req,res);
   }
 }));
+const reliability=createReliabilityMonitor();
 const slowRequestThresholdMs=Math.max(250,Number(process.env.SLOW_REQUEST_THRESHOLD_MS||1000));
 app.use((req,res,next)=>{
   const startedAt=process.hrtime.bigint();
   if(req.path==='/api/notifications')req.notificationDeadline=Date.now()+20_000;
   if(req.method==='GET'&&req.path==='/api/requests')req.feedDeadline=Date.now()+28_000;
+  if(req.path.startsWith('/api/')&&req.path!=='/api/health'){
+    res.once('close',()=>{
+      const elapsed=Number(process.hrtime.bigint()-startedAt)/1e6;
+      reliability.record(res.writableFinished?res.statusCode:0,requestWorkDuration(elapsed,req.notificationWaitMs));
+    });
+  }
   const originalEnd=res.end;
   res.end=function(...args){
     const durationMs=Number(process.hrtime.bigint()-startedAt)/1e6;
@@ -3979,7 +3987,7 @@ app.get('/api/health',async(_req,res)=>{
       crmAdminLockPolicyPaused:ADMIN_LOCK_POLICY_PAUSED,
       oemEmailSchedule:{enabled:scheduledJobsEnabled,mailConfigured:ticketEmailConfiguration().configured,timeZone:'Asia/Kolkata',hour:17},
       cdirRosterRevision,
-      performance:{sessionProbes:probeLane.stats,databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},backgroundPolls:backgroundPollGate.stats,masterReadCache:masterReadCache.stats,fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
+      performance:{apiLast15Minutes:reliability.snapshot(),sessionProbes:probeLane.stats,databasePool:{total:pool.totalCount,idle:pool.idleCount,waiting:pool.waitingCount},signInPool:{total:authPool.totalCount,idle:authPool.idleCount,waiting:authPool.waitingCount},dashboardPool:{total:dashboardReadPool.totalCount,idle:dashboardReadPool.idleCount,waiting:dashboardReadPool.waitingCount},fleetPool:{total:fleetReadPool.totalCount,idle:fleetReadPool.idleCount,waiting:fleetReadPool.waitingCount},backgroundPolls:backgroundPollGate.stats,masterReadCache:masterReadCache.stats,fleetSnapshots:{dashboard:dashboardEquipmentSnapshot.stats,lmv:lmvFleetSnapshot.stats},dashboardRequestSnapshots:{live:dashboardRequestSnapshots.live.stats,history:dashboardRequestSnapshots.history.stats},requestFeedCache:requestFeedCache.stats,sharedFeedResponses:sharedFeedResponses.stats,misBridgeCache:{feed:misBridgeFeedCache.stats,fleet:misBridgeFleetCache.stats},slowRequestThresholdMs,databaseStatementTimeoutMs},
     });
   }catch(error){
     databaseReady=false;
