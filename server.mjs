@@ -209,6 +209,7 @@ app.use(compression({
 const slowRequestThresholdMs=Math.max(250,Number(process.env.SLOW_REQUEST_THRESHOLD_MS||1000));
 app.use((req,res,next)=>{
   const startedAt=process.hrtime.bigint();
+  if(req.method==='GET'&&req.path==='/api/requests')req.feedDeadline=Date.now()+28_000;
   const originalEnd=res.end;
   res.end=function(...args){
     const durationMs=Number(process.hrtime.bigint()-startedAt)/1e6;
@@ -6982,15 +6983,21 @@ app.get('/api/info-pulse',requireSession,async(req,res,next)=>{
       return res.status(403).json({error:'Your assigned role is not authorized to view Info Pulse.'});
     const scope=infoPulseRequestScope(authorization.session,authorization.user);
     const revisions=typeof currentDataRevisions==='function'?await currentDataRevisions(['request-feed','master-data']):{};
-    const etag=typeof privateVersionEtag==='function'?privateVersionEtag('info-pulse',revisions,{scope,login:authorization.session.login,role:authorization.session.role,assignedRole:authorization.session.assignedRole}):'';
+    if(res.destroyed||res.writableEnded)return;
+    const tagFor=version=>typeof privateVersionEtag==='function'?privateVersionEtag('info-pulse',version,{scope,login:authorization.session.login,role:authorization.session.role,assignedRole:authorization.session.assignedRole}):'';
+    let etag=tagFor(revisions);
     if(etag&&typeof sendPrivateNotModified==='function'&&sendPrivateNotModified(req,res,etag))return;
     // Login prompts from different users used to launch identical full-table
     // reads together. Share only the raw projection; authorization, site/role
     // filtering and daily-history reads remain scoped to each caller below.
     const readInfoFeed=async()=>(await pool.query(`SELECT ${infoPulseProjection} FROM maintenance_requests WHERE archived_at IS NULL ORDER BY created_at DESC`)).rows;
-    const rows=await requestFeedCache.read(readInfoFeed,JSON.stringify(revisions),'info-pulse');
+    const requested=JSON.stringify(revisions);
+    const {value:rows,revision}=await requestFeedCache.readLatest(readInfoFeed,requested,'info-pulse');
+    if(res.destroyed||res.writableEnded)return;
+    if(revision!==requested)etag=tagFor(JSON.parse(revision));
     const visibleRows=requestsVisibleToSession(scopeInfoPulseRequests(rows,scope),authorization.session);
     const payload={requests:await attachDailyRemarks(visibleRows),scope};
+    if(res.destroyed||res.writableEnded)return;
     if(typeof sendPrivateJson==='function')return sendPrivateJson(req,res,'info-pulse',payload,{etag});
     return res.json(payload);
   }catch(error){next(error)}
@@ -7080,11 +7087,13 @@ app.post('/api/dashboard/request-remarks',requireSession,async(req,res,next)=>{
 
 app.get('/api/requests',requireSession,async(req,res,next)=>{
   try{
+    if(res.destroyed||res.writableEnded)return;
     const client=req.dashboardReadPool||pool;
     // HR sessions issued before dashboard access was added have readRequests=false.
     // Resolve current account permissions rather than retaining that stale denial.
     if(req.session.assignedRole==='HR User'){
       const authorization=await currentDashboardAuthorization(req.session,client);
+      if(res.destroyed||res.writableEnded)return;
       if(!authorization)return res.status(401).json({error:'This user account no longer exists. Please sign in again.'});
       req.session={...req.session,...authorization.session};
     }
@@ -7117,6 +7126,7 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
       const manager=await currentUserRecord(req.session,client);
       scopedManagerSites=managerReportScope({...manager,site:assignedUserSiteName(manager)}).sites;
     }
+    if(res.destroyed||res.writableEnded)return;
     const siteVisible=(rows)=>scopedManagerSites!==null
       ? rows.filter((row)=>reportScopeIncludesSite({sites:scopedManagerSites},row.site))
       : scopedSite===null
@@ -7124,28 +7134,43 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
       : scopedSite
         ? rows.filter((row)=>reportScopeIncludesSite(scopedSite,row.site))
         : [];
-    // The Dashboard list is answered from memory: no request-list read, revision read or rebuild
-    // happens inside the poll, so its latency no longer depends on the database queue.
+    // Front Door gives up after 30s even if the origin connection stays open.
+    // Bound this caller's wait without cancelling work needed by another caller.
+    if(req.feedDeadline){
+      const busy=()=>{
+        if(!res.destroyed&&!res.writableEnded&&!res.headersSent)
+          res.set('Retry-After','3').status(503).json({error:'Request list is busy. Please retry.',transient:true});
+      };
+      const remaining=req.feedDeadline-Date.now();
+      if(remaining<=0)return busy();
+      const timeout=setTimeout(busy,remaining);
+      timeout.unref();
+      res.once('close',()=>clearTimeout(timeout));
+    }
+    // Dashboard polls read the existing in-memory snapshot.
     if(dashboardScope&&typeof dashboardRequestSnapshots!=='undefined'&&typeof sendSharedFeedJson==='function'){
       const part=historyScope?'history':'live';
       const served=await dashboardRequestSnapshots[part].read();
+      if(res.destroyed||res.writableEnded)return;
       const etag=privateVersionEtag(`requests-dashboard-${part}`,served.key,{
         scopedSite,scopedManagerSites,role:req.session.role,assignedRole:req.session.assignedRole,permissions:req.session.permissions,
       });
       if(sendPrivateNotModified(req,res,etag))return;
       res.set('X-Snapshot-Age-Ms',String(Math.max(0,Date.now()-served.builtAt)));
       return await sendSharedFeedJson(req,res,sharedFeedResponses,{
-        source:served.value,
+        source:served.value,group:`dashboard-${part}`,
         variant:JSON.stringify([`dashboard-${part}`,req.session.role,req.session.assignedRole,scopedSite,scopedManagerSites]),
         build:()=>requestsVisibleToSession(siteVisible(served.value),req.session),
         etag,setHeaders:setPrivateResponseHeaders,
       });
     }
     const revisions=typeof currentDataRevisions==='function'?await currentDataRevisions(['request-feed','master-data'],client):{};
-    const etag=typeof privateVersionEtag==='function'?privateVersionEtag('requests',revisions,{
+    if(res.destroyed||res.writableEnded)return;
+    const tagFor=version=>typeof privateVersionEtag==='function'?privateVersionEtag('requests',version,{
       dashboardScope,requesterLogin,scopedSite,scopedManagerSites,
       role:req.session.role,assignedRole:req.session.assignedRole,permissions:req.session.permissions,
     }):'';
+    let etag=tagFor(revisions);
     if(etag&&typeof sendPrivateNotModified==='function'&&sendPrivateNotModified(req,res,etag))return;
     // Production users read their own rows, which is a small indexed query. Every
     // other role reads the same full feed, so those polls share one read and its
@@ -7155,20 +7180,25 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
       const requestRows=(await client.query(query)).rows;
       return dashboardScope?prepareDashboardRequests(requestRows,client):attachDailyRemarks(requestRows,client);
     };
-    const rows=ownRowsOnly?await readFeed():await requestFeedCache.read(readFeed,JSON.stringify(revisions),dashboardScope?'dashboard':'workflow');
+    const requested=JSON.stringify(revisions);
+    const {value:rows,revision}=ownRowsOnly
+      ? {value:await readFeed(),revision:requested}
+      : await requestFeedCache.readLatest(readFeed,requested,dashboardScope?'dashboard':'workflow');
+    if(res.destroyed||res.writableEnded)return;
+    if(revision!==requested)etag=tagFor(JSON.parse(revision));
     const visiblePayload=()=>requestsVisibleToSession(siteVisible(rows),req.session);
     // The shared feed is filtered only by site scope and role, never by login, so every caller
     // of one variant is sent the same serialised and compressed body with their own ETag.
     if(!ownRowsOnly&&etag&&typeof sendSharedFeedJson==='function'&&typeof sharedFeedResponses!=='undefined'&&typeof setPrivateResponseHeaders==='function')
       return await sendSharedFeedJson(req,res,sharedFeedResponses,{
-        source:rows,
+        source:rows,group:dashboardScope?'dashboard':'workflow',
         variant:JSON.stringify([dashboardScope?'dashboard':'workflow',req.session.role,req.session.assignedRole,scopedSite,scopedManagerSites]),
         build:visiblePayload,etag,setHeaders:setPrivateResponseHeaders,
       });
     const ownPayload=visiblePayload();
     if(typeof sendPrivateJson==='function')return sendPrivateJson(req,res,'requests',ownPayload,{etag});
     return res.json(ownPayload);
-  }catch(error){next(error)}
+  }catch(error){if(!res.destroyed&&!res.writableEnded)next(error)}
 });
 
 const requestTimelineProjection=`status, issues, running_bd_at AS "runningBdAt",meter_type AS "meterType",opening_meter_reading AS "openingMeterReading",closing_meter_reading AS "closingMeterReading",opening_meter_readings AS "openingMeterReadings",closing_meter_readings AS "closingMeterReadings",vehicle_idle AS "vehicleIdle",id AS "timelineRequestId",started_at AS start,accepted_at AS "acceptedAt",closed_at AS "closedAt",first_trip_at AS "firstTripAt",verified_at AS "verifiedAt",expected_completion_at AS "expectedCompletionAt",expected_completion_changed_at AS "expectedCompletionChangedAt",ideal_requested_at AS "idealRequestedAt",ideal_approved_at AS "idealApprovedAt",in_progress_at AS "inProgressAt",NOW() AS "timelineRecordedAt"`;

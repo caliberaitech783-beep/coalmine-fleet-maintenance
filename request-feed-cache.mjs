@@ -43,6 +43,8 @@ export const REVISION_KEYED_FEEDS = new Set(['workflow', 'dashboard', 'info-puls
 export function createFeedCache({ttlMs = 30_000, now = Date.now} = {}) {
   const entries = new Map();
   const inFlight = new Map();
+  const nextReads = new Map();
+  let coalesced = 0;
   let hits = 0;
   let reads = 0;
 
@@ -92,12 +94,39 @@ export function createFeedCache({ttlMs = 30_000, now = Date.now} = {}) {
     return promise;
   }
 
+  // Only for identical, unfiltered SELECTs of current data. A revision is an
+  // invalidation key, not a historical query. When several saves arrive during
+  // one scan, one scan started after those saves satisfies all waiting readers.
+  // Return the chosen revision too, so each caller can tag its own response.
+  // Other caches may encode different queries in their keys and keep using read().
+  function readLatest(load, revision, feed) {
+    const running = inFlight.get(feed);
+    if (!running || entries.get(feed)?.revision === revision) {
+      return read(load, revision, feed).then(value => ({value, revision}));
+    }
+    let next = nextReads.get(feed);
+    if (next) {
+      coalesced += 1;
+      next.load = load;
+      next.revision = revision;
+    } else {
+      next = {load, revision};
+      const start = () => {
+        nextReads.delete(feed);
+        return readLatest(next.load, next.revision, feed);
+      };
+      next.promise = running.then(start, start);
+      nextReads.set(feed, next);
+    }
+    return next.promise;
+  }
+
   return {
-    read,
+    read, readLatest,
     clear,
     clearUnversioned,
     get stats() {
-      return {hits, reads, cached: entries.size > 0};
+      return {hits, reads, cached: entries.size > 0, coalesced, queued: nextReads.size};
     },
   };
 }

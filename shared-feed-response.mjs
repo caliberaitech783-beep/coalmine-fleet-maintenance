@@ -28,9 +28,9 @@ const brotliCompress = promisify(zlib.brotliCompress);
 const gzipCompress = promisify(zlib.gzip);
 
 const defaultEncoders = {
-  // Quality 4 is what the compression middleware uses for streamed responses.
+  // Prioritise worker time when several site variants change at once.
   br: (body) => brotliCompress(body, {params: {
-    [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+    [zlib.constants.BROTLI_PARAM_QUALITY]: 1,
     [zlib.constants.BROTLI_PARAM_SIZE_HINT]: body.length,
   }}),
   gzip: (body) => gzipCompress(body),
@@ -61,6 +61,8 @@ export function createSharedFeedResponses({
   let reuses = 0;
   let rowsSerialised = 0;
   let rowsReused = 0;
+  let pendingBuilds = 0;
+  let abandoned = 0;
 
   function totalBytes() {
     const sources = new Set();
@@ -87,7 +89,7 @@ export function createSharedFeedResponses({
     }
   }
 
-  async function serialise(source, payload) {
+  async function serialise(source, payload, wanted) {
     const tally = held.get(source) || {bytes: 0};
     held.set(source, tally);
     if (!Array.isArray(payload)) {
@@ -111,6 +113,7 @@ export function createSharedFeedResponses({
         if (shareable) fragments.set(row, fragment);
         if (clock() - sliceStarted >= sliceMs) {
           await yieldToLoop();
+          if (!wanted()) return null;
           sliceStarted = clock();
         }
       }
@@ -136,17 +139,41 @@ export function createSharedFeedResponses({
 
   // `source` is the rows object from the feed cache; `build` returns what this variant may see.
   // Resolves to the variant's entry: `byteLength` is the size of its JSON and `body` the JSON.
-  async function body(source, variant, build) {
+  async function body(source, variant, build, {group, active = () => true} = {}) {
     if (!source || typeof source !== 'object') throw new TypeError('A shared feed response needs the rows object it was built from.');
     const key = String(variant);
+    // A seldom-used site variant must not pin a whole obsolete feed in memory.
+    // In-flight callers retain their reference until they finish.
+    if (group) {
+      for (const [other, entry] of entries) {
+        if (entry.group === group && entry.source !== source) entries.delete(other);
+      }
+    }
     let entry = entries.get(key);
-    if (entry && entry.source === source) {
+    if (entry && entry.source === source && entry.group === group) {
       reuses += 1;
     } else {
       builds += 1;
-      const building = {source, parts: [], byteLength: 0, list: false, encoded: new Map(), sizes: new Map(), usedAt: now(),
+      const building = {source, group, callers: new Set(), parts: [], byteLength: 0, list: false, encoded: new Map(), sizes: new Map(), usedAt: now(),
         get body() { return assemble(building); }};
-      const ready = queue.then(async () => Object.assign(building, await serialise(source, build())));
+      pendingBuilds += 1;
+      const wanted = () => {
+        for (const live of building.callers) if (live()) return true;
+        return false;
+      };
+      const ready = queue.then(async () => {
+        try {
+          const result = wanted() && await serialise(source, build(), wanted);
+          if (!result) {
+            abandoned += 1;
+            if (entries.get(key) === building) entries.delete(key);
+            return null;
+          }
+          return Object.assign(building, result);
+        } finally {
+          pendingBuilds -= 1;
+        }
+      });
       queue = ready.catch(() => {});
       building.ready = ready;
       // A failed build is not kept; the next caller builds it again.
@@ -155,7 +182,12 @@ export function createSharedFeedResponses({
       entry = building;
     }
     entry.usedAt = now();
-    await entry.ready;
+    entry.callers.add(active);
+    try {
+      if (!await entry.ready || !active()) return null;
+    } finally {
+      entry.callers.delete(active);
+    }
     entry.usedAt = now();
     prune(entry);
     return entry;
@@ -183,7 +215,7 @@ export function createSharedFeedResponses({
     encoded,
     clear() { entries.clear(); },
     get stats() {
-      return {builds, reuses, entries: entries.size, bytes: totalBytes(), rowsSerialised, rowsReused};
+      return {builds, reuses, entries: entries.size, bytes: totalBytes(), rowsSerialised, rowsReused, pendingBuilds, abandoned};
     },
   };
 }
@@ -191,25 +223,24 @@ export function createSharedFeedResponses({
 // Sends a shared body with the caller's own ETag. The compressed form is chosen from the
 // request's Accept-Encoding exactly as the compression middleware would choose it, and the
 // middleware leaves a response alone once Content-Encoding is set.
-export async function sendSharedFeedJson(req, res, responses, {source, variant, build, etag, setHeaders = () => {}}) {
-  const entry = await responses.body(source, variant, build);
+export async function sendSharedFeedJson(req, res, responses, {source, group, variant, build, etag, setHeaders = () => {}}) {
+  const active = () => !res.destroyed && !res.writableEnded;
+  if (!active()) return;
+  const entry = await responses.body(source, variant, build, {group, active});
+  if (!entry || !active()) return;
+  // Browsers list gzip before br at equal weight; br is smaller, so it is preferred when offered.
+  const accepts = (name) => typeof req.acceptsEncodings === 'function' && req.acceptsEncodings(name) === name;
+  const encoding = accepts('br') ? 'br' : accepts('gzip') ? 'gzip' : false;
+  let compressed;
+  if (encoding) {
+    try { compressed = await responses.encoded(entry, encoding); }
+    catch { /* The middleware can still compress the plain body. */ }
+    if (!active()) return;
+  }
   setHeaders(res, etag);
   res.set('X-Payload-Bytes', String(entry.byteLength));
   res.type('application/json');
   res.vary('Accept-Encoding');
-  // Browsers list gzip before br at equal weight; br is smaller, so it is preferred when offered.
-  const accepts = (name) => typeof req.acceptsEncodings === 'function' && req.acceptsEncodings(name) === name;
-  const encoding = accepts('br') ? 'br' : accepts('gzip') ? 'gzip' : false;
-  if (encoding === 'br' || encoding === 'gzip') {
-    try {
-      const compressed = await responses.encoded(entry, encoding);
-      if (compressed) {
-        res.set('Content-Encoding', encoding);
-        return res.send(compressed);
-      }
-    } catch {
-      // Fall through: the middleware compresses the plain body as before.
-    }
-  }
-  return res.send(entry.body);
+  if (compressed) res.set('Content-Encoding', encoding);
+  return res.send(compressed || entry.body);
 }

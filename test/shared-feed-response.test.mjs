@@ -144,6 +144,51 @@ test('callers that arrive while a variant is being built wait for that one build
   assert.deepEqual({builds: responses.stats.builds, reuses: responses.stats.reuses}, {builds: 1, reuses: 29});
 });
 
+test('an abandoned build is skipped, a live follower still receives the whole list', async () => {
+  let live = true;
+  const cache = createSharedFeedResponses({sliceMs: 0, yieldToLoop: async () => { live = false; }});
+  const rows = [{ref: 1}, {ref: 2}];
+  const first = cache.body(rows, 'a', () => rows, {active: () => live});
+  const follower = cache.body(rows, 'a', () => assert.fail('duplicate build'));
+  const dropped = cache.body(rows, 'b', () => assert.fail('abandoned work'), {active: () => live});
+  assert.equal(await first, null);
+  assert.deepEqual(JSON.parse((await follower).body), rows);
+  assert.equal(await dropped, null);
+  assert.equal(cache.stats.abandoned, 1);
+  assert.equal(cache.stats.pendingBuilds, 0);
+  assert.deepEqual(JSON.parse((await cache.body(rows, 'b', () => rows)).body), rows);
+});
+
+test('a disconnect during serialisation or compression cannot publish partial data or send a second response', async () => {
+  const res = {};
+  const cache = createSharedFeedResponses({
+    sliceMs: 0, yieldToLoop: async () => { res.destroyed = true; },
+    encoders: {br: async () => { res.writableEnded = true; return Buffer.from('done'); }},
+  });
+  const rows = [{ref: 1}, {ref: 2}];
+  const options = {source:rows, variant:'v', build:()=>rows, setHeaders:()=>assert.fail('already closed')};
+  await sendSharedFeedJson({}, res, cache, options);
+  assert.equal(cache.stats.entries, 0);
+  assert.equal(cache.stats.rowsSerialised, 1);
+  const active = await cache.body(rows, 'v', () => rows);
+  assert.deepEqual(JSON.parse(active.body), rows);
+  res.destroyed = false;
+  await sendSharedFeedJson({acceptsEncodings: name => name}, res, cache, options);
+  assert.equal(res.writableEnded, true);
+});
+
+test('old site variants release their full source on a new revision without evicting other feeds', async () => {
+  const cache = createSharedFeedResponses();
+  const rows = [{ref: 1}], newer = [{ref: 2}];
+  const history = await cache.body(rows, 'history', () => rows, {group: 'history'});
+  for (const variant of ['a','b','c']) await cache.body(rows, variant, () => rows, {group: 'workflow'});
+  assert.equal(cache.stats.entries, 4);
+  const current = await cache.body(newer, 'a', () => newer, {group: 'workflow'});
+  assert.equal(cache.stats.entries, 2);
+  assert.equal(await cache.body(rows, 'history', () => assert.fail('still current'), {group: 'history'}), history);
+  assert.deepEqual(JSON.parse(current.body), newer);
+});
+
 test('the body matches JSON.stringify for every kind of payload, and a failed build is not kept', async () => {
   const responses = createSharedFeedResponses();
   const cases = [[], [1, 'two', null, undefined, () => {}, {a: [1, {b: 'é'}]}, new Date(0)], {not: 'an array'}, 'text', null];

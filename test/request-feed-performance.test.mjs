@@ -159,6 +159,85 @@ test('a mutation burst cannot start parallel scans of the same feed', async () =
   assert.ok(results.every(rows=>rows[0]===2),'all followers see the post-mutation read');
 });
 
+test('a hundred revisions during one current-data scan require just one follow-up scan',async()=>{
+  const cache=createFeedCache();
+  const gate=Promise.withResolvers();
+  let reads=0;
+  const first=cache.readLatest(()=>{reads++;return gate.promise;},'0','workflow');
+  await Promise.resolve();
+  const waiting=Array.from({length:100},(_,i)=>cache.readLatest(()=>{
+    reads++;return ['request-'+(i+1)];
+  },String(i+1),'workflow'));
+  assert.equal(reads,1);
+  assert.equal(cache.stats.queued,1);
+  assert.equal(cache.stats.coalesced,99);
+  assert.deepEqual(await cache.readLatest(()=>['other'],'100','info-pulse'),{value:['other'],revision:'100'});
+  gate.resolve(['first']);
+  assert.deepEqual(await first,{value:['first'],revision:'0'});
+  const results=await Promise.all(waiting);
+  for(const result of results)assert.deepEqual(result,{value:['request-100'],revision:'100'});
+  assert.equal(reads,2);
+  assert.equal(cache.stats.queued,0);
+  assert.deepEqual(await cache.readLatest(()=>assert.fail('already cached'),'100','workflow'),results[0]);
+  cache.clear();
+  assert.deepEqual(await cache.readLatest(()=>['new'],'100','workflow'),{value:['new'],revision:'100'});
+});
+
+test('failure and invalidation cannot poison subsequent coalesced scans',async()=>{
+  const cache=createFeedCache();
+  const gate=Promise.withResolvers();
+  const first=cache.readLatest(()=>gate.promise,'1','workflow');
+  const failed=assert.rejects(first,/failed/);
+  cache.clear();
+  const second=cache.readLatest(()=>['fresh'],'1','workflow');
+  gate.reject(Error('failed'));
+  await failed;
+  assert.deepEqual(await second,{value:['fresh'],revision:'1'});
+  assert.equal(cache.stats.queued,0);
+  await assert.rejects(cache.readLatest(()=>{throw Error('new failure');},'2','workflow'),/new failure/);
+  assert.deepEqual(await cache.readLatest(()=>['retry'],'2','workflow'),{value:['retry'],revision:'2'});
+});
+
+test('queued workflow readers keep their sites and get the selected revision in their own ETag',async()=>{
+  const start=server.indexOf("app.get('/api/requests',requireSession");
+  const route=server.slice(start,server.indexOf('\n});',start)+4);
+  let handler,reads=0,revision=1;
+  const gate=Promise.withResolvers();
+  const deps={
+    app:{get(_path,_guard,run){handler=run;}},requireSession(){},
+    pool:{query:async()=>{if(++reads===1)await gate.promise;return {rows:[{site:'A'},{site:'B'}]};}},
+    requestProjection:'*',requestFeedCache:createFeedCache(),attachDailyRemarks:async rows=>rows,
+    currentUserRecord:async session=>session,userSiteScope:user=>({sites:[user.site]}),
+    reportScopeIncludesSite:(scope,site)=>scope.sites.includes(site),requestsVisibleToSession:rows=>rows,
+    currentDataRevisions:async()=>({revision}),privateVersionEtag:(_n,v,s)=>s.requesterLogin+'-'+v.revision,
+    sendPrivateNotModified:()=>false,sendPrivateJson:(_req,res,_name,rows,{etag})=>Object.assign(res,{rows,etag}),
+  };
+  new Function(...Object.keys(deps),route)(...Object.values(deps));
+  const read=async(site,res={},extra={})=>{
+    await handler({query:{},session:{role:'normal',assignedRole:'Maintenance User',site,login:site},...extra},
+      res,error=>{throw error;});
+    return res;
+  };
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const first=read('A');
+  await tick();
+  revision++;
+  const second=read('B');
+  await tick();
+  revision++;
+  const third=read('A');
+  await tick();
+  gate.resolve();
+  assert.deepEqual(await first,{rows:[{site:'A'}],etag:'a-1'});
+  assert.deepEqual(await second,{rows:[{site:'B'}],etag:'b-3'});
+  assert.deepEqual(await third,{rows:[{site:'A'}],etag:'a-3'});
+  const expired={set(){return this;},status(code){this.code=code;return this;},json(body){this.error=body;}};
+  await read('A',expired,{feedDeadline:Date.now()-1});
+  assert.equal(expired.code,503);
+  assert.equal(expired.error.transient,true);
+  assert.equal(reads,2);
+});
+
 test('a failed superseded read releases queued readers for a fresh retry',async()=>{
   const cache=createFeedCache();let fail;
   const old=cache.read(()=>new Promise((_resolve,reject)=>{fail=reject;}),'before');
@@ -252,7 +331,7 @@ test('the requests route shares the feed and business writes clear it', () => {
 
   const route = server.slice(server.indexOf("app.get('/api/requests',requireSession"), server.indexOf("app.get('/api/requests/conflict'"));
   assert.match(route, /const ownRowsOnly=query\.values\.length>0;/);
-  assert.match(route, /const rows=ownRowsOnly\?await readFeed\(\):await requestFeedCache\.read\(readFeed,JSON\.stringify\(revisions\),dashboardScope\?'dashboard':'workflow'\);/,
+  assert.match(route, /const \{value:rows,revision\}=ownRowsOnly\s*\? \{value:await readFeed\(\),revision:requested\}\s*: await requestFeedCache\.readLatest\(readFeed,requested,dashboardScope\?'dashboard':'workflow'\);/,
     'a production user reads only their own rows, so that query is not shared');
   assert.match(route, /const visiblePayload=\(\)=>requestsVisibleToSession\(siteVisible\(rows\),req\.session\)/,
     'every response is still filtered for the signed-in user');
@@ -387,6 +466,6 @@ test('every feed read through the shared cache is declared revision-keyed', () =
     }
     return found;
   };
-  const used = new Set([...namesIn(server, 'requestFeedCache.read('), ...namesIn(lmvApi, 'feedCache.read(')]);
+  const used = new Set([...namesIn(server, 'requestFeedCache.read('), ...namesIn(server, 'requestFeedCache.readLatest('), ...namesIn(lmvApi, 'feedCache.read(')]);
   assert.deepEqual([...used].sort(), [...REVISION_KEYED_FEEDS].sort());
 });
