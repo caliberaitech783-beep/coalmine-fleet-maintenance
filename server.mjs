@@ -210,6 +210,7 @@ app.use(compression({
 const slowRequestThresholdMs=Math.max(250,Number(process.env.SLOW_REQUEST_THRESHOLD_MS||1000));
 app.use((req,res,next)=>{
   const startedAt=process.hrtime.bigint();
+  if(req.path==='/api/notifications')req.notificationDeadline=Date.now()+20_000;
   if(req.method==='GET'&&req.path==='/api/requests')req.feedDeadline=Date.now()+28_000;
   const originalEnd=res.end;
   res.end=function(...args){
@@ -489,6 +490,7 @@ function selectDashboardReadPool(req,res,next){
 app.use(selectDashboardReadPool);
 const backgroundPollGate=createBackgroundPollGate();
 app.use(backgroundPollGate.middleware);
+let initializationComplete=false;
 let databaseReady=false;
 let cdirRosterRevision=null;
 let databaseError='Database initialization is pending.';
@@ -3962,7 +3964,14 @@ app.post('/api/whatsapp-alert-history',requireSuper,async(req,res,next)=>{
 
 app.get('/api/health',async(_req,res)=>{
   try{
+    res.set('Cache-Control','no-store');
+    if(!initializationComplete)return res.status(503).json({status:'starting',commit:deploymentSha,scheduledJobsEnabled});
     const result=await pool.query('SELECT NOW() AS database_time');
+    // Only deployment checks exercise all pools. Regular probes remain cheap.
+    if(_req.query.deployment || _req.query['deploy-recovery']){
+      await Promise.all([authPool.query('SELECT session_id FROM user_current_sessions LIMIT 1'),
+        dashboardReadPool.query('SELECT reference FROM maintenance_requests LIMIT 1')]);
+    }
     databaseReady=true;
     databaseError='';
     res.json({
@@ -6650,7 +6659,7 @@ app.get('/api/notifications',requireSession,async(req,res,next)=>{
     scheduleMaintenanceReminderNotifications();
     const login=String(req.session.login||'').trim().toLowerCase();
     // Subscribe before reading: an insert between the read and wait cannot be lost.
-    if(req.query.wait==='1')subscription=await waitForNotification(login,res);
+    if(req.query.wait==='1')subscription=await waitForNotification(login,res,req.notificationDeadline);
     const read=()=>notificationReadLane(async()=>{
       if(res.destroyed)return [];
       const {rows}=await retryDatabaseRead(()=>pool.query(`WITH recent AS MATERIALIZED (
@@ -9625,6 +9634,7 @@ async function initializeDatabase(){
         reason:`Owner request 22-09-2026. Before: Audit Trail ${result.before.auditDays}, WhatsApp ${result.before.whatsappDays}, notifications ${result.before.notificationDays} days (0 = off).`});
     }).catch(error=>console.error('Applying the requested log clean-up settings failed.',error));
     await appendBackendProcessAudit({module:'Cloud deployment',action:'Start application runtime',targetReference:deploymentSha||'Unknown commit',reason:`Database migration completed; scheduled jobs ${scheduledJobsEnabled?'enabled':'disabled'}.`});
+    initializationComplete=true;
     console.log('Database initialization completed.');
     if(scheduledJobsEnabled){
       const startupJobs=[
@@ -9647,6 +9657,7 @@ async function initializeDatabase(){
     }
   }catch(error){
     databaseReady=false;
+    initializationComplete=false;
     databaseError=error instanceof Error?error.message:'Database initialization failed.';
     console.error('Database initialization failed; retrying in 30 seconds.',error);
     setTimeout(initializeDatabase,30000);
