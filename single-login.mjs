@@ -9,7 +9,11 @@
 // The same day, on a list of 16 active HR Pulse users: "Give 3 I'd access to this users".
 // Owner, 29 Dec 2026: "all the rest of the users should be given the option to log in twice": every login not listed
 // below keeps its newest 2 sign-ins per application (one until then).
-export const DEFAULT_SESSION_LIMIT=2;
+// 29 Dec 2026, the same evening (MIS team: "System is throwing users out from the MIS and HR While using ... Fix this
+// issue permanently for everyone"): a login used on more PCs than its allowance kept ending its oldest sign-in, and
+// Caliber One then signs that window out of MIS and HR too. Every login now keeps its newest 10 sign-ins per
+// application, and a login on the list never keeps fewer than that (the list's 3 no longer lowers anyone).
+export const DEFAULT_SESSION_LIMIT=10;
 export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3,rahulchadda=3,anoop=3,'
  +'adapalakshmanarao=3,deepaknoriya=3,ankittiwari=3,yogeshlaxmansorte=3,manoharsheshraodeoke=3,amitsinghraghuwanshi=3,dhananjayjaiswal=3,'
  +'viratsingh=3,vinodpinjarkar=3,'
@@ -25,7 +29,9 @@ export function parseSessionLimitExceptions(value=DEFAULT_SESSION_LIMIT_EXCEPTIO
  }
  return [...limits].map(([login,allowed])=>({login,allowed}));
 }
-export async function initializeSingleLogin(pool,{exceptions=process.env.SESSION_LIMIT_EXCEPTIONS??DEFAULT_SESSION_LIMIT_EXCEPTIONS}={}){
+export async function initializeSingleLogin(pool,{exceptions=process.env.SESSION_LIMIT_EXCEPTIONS??DEFAULT_SESSION_LIMIT_EXCEPTIONS,limit=DEFAULT_SESSION_LIMIT}={}){
+ // What every login keeps; a login on the list keeps the larger of this and its own number.
+ const everyone=Math.min(50,Math.max(1,Math.floor(Number(limit))||DEFAULT_SESSION_LIMIT));
  await pool.query(`CREATE TABLE IF NOT EXISTS user_current_sessions(
    login TEXT NOT NULL CHECK(login=lower(trim(login)) AND login<>''),
    application TEXT NOT NULL DEFAULT 'BDMS',
@@ -54,7 +60,7 @@ export async function initializeSingleLogin(pool,{exceptions=process.env.SESSION
    -- The same lock as createForVerifiedDevice, so concurrent sign-ins of one account take turns.
    PERFORM pg_advisory_xact_lock(hashtext('login:'||wanted_application||':'||wanted_login));
    SELECT max_sessions INTO allowed FROM session_limit_exceptions WHERE login=wanted_login;
-   allowed:=GREATEST(1,COALESCE(allowed,${DEFAULT_SESSION_LIMIT}));
+   allowed:=GREATEST(1,${everyone},COALESCE(allowed,0));
    INSERT INTO user_current_sessions(login,application,session_id,selected_at,selected_order)
     VALUES(wanted_login,wanted_application,NEW.session_public_id,clock_timestamp(),nextval('user_current_sessions_order'))
     ON CONFLICT(session_id) DO UPDATE SET selected_at=EXCLUDED.selected_at,selected_order=EXCLUDED.selected_order;

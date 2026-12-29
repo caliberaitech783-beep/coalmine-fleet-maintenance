@@ -21,7 +21,7 @@ test('password-verified same-browser logins retain tabs without reviving replace
       return !args && sql.includes(';') ? db.exec(sql) : db.query(sql, args);
     };
     const pool = {query, connect: async () => ({query, release() {}})};
-    await initializeSingleLogin(pool);
+    await initializeSingleLogin(pool,{limit:2});
     const store = createSessionStore(pool);
     // An ordinary login: two sign-ins (owner, 29 Dec 2026).
     const profile = {login: 'SiteUser', role: 'super', name: 'Site User', userType: 'Super User', assignedRole: '', permissions: {adminLevel: 'Admin'}};

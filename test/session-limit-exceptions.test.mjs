@@ -25,7 +25,7 @@ test('the setting reads login=count, at most 10, one entry per login',()=>{
 test('mohitchadda, manishchadda, rahulchadda and anoop keep their newest 3 sign-ins in every application; others keep two',async()=>{
  const {db,pool}=await open();
  try{
-  await initializeSingleLogin(pool);
+  await initializeSingleLogin(pool,{limit:2});
   const store=createSessionStore(pool);
   for(const permissions of [{},{application:'MIS'},{application:'HR'},{application:'Tender'}]){
    const owner=await signIns(store,'MohitChadda',4,permissions);
@@ -47,9 +47,9 @@ test('mohitchadda, manishchadda, rahulchadda and anoop keep their newest 3 sign-
    assert.deepEqual(await live(store,other),[false,true,true],`${permissions.application||'Fleet'}: everyone else keeps two`);
   }
   const before=(await db.query("SELECT session_id FROM user_current_sessions WHERE login='mohitchadda' ORDER BY session_id")).rows;
-  await initializeSingleLogin(pool);
+  await initializeSingleLogin(pool,{limit:2});
   assert.deepEqual((await db.query("SELECT session_id FROM user_current_sessions WHERE login='mohitchadda' ORDER BY session_id")).rows,before,'a restart keeps all three');
-  await initializeSingleLogin(pool,{exceptions:''});
+  await initializeSingleLogin(pool,{exceptions:'',limit:2});
   const after=await signIns(store,'mohitchadda',1);
   const {rows}=await db.query("SELECT count(*)::int AS n FROM user_current_sessions WHERE login='mohitchadda' AND application='BDMS'");
   assert.equal(rows[0].n,2,'taken off the list, his next sign-in leaves the usual two');
@@ -65,7 +65,7 @@ test('a server already running the one-per-application table upgrades without si
   await db.query("INSERT INTO auth_sessions(token,login_name,role,employee_name,permissions) VALUES($1,'mohitchadda','normal','Mohit','{}')",[token]);
   await db.query("INSERT INTO user_current_sessions(login,application,session_id) SELECT 'mohitchadda','BDMS',session_public_id FROM auth_sessions WHERE token=$1",[token]);
   await db.query("INSERT INTO app_metadata VALUES('single_session_initialized','yes')");
-  await initializeSingleLogin(pool);
+  await initializeSingleLogin(pool,{limit:2});
   const store=createSessionStore(pool);
   assert.ok(await store.get(token),'the sign-in from before the release still works');
   const more=await signIns(store,'mohitchadda',2);
@@ -81,7 +81,7 @@ test('each Site HR, Regional HR and listed HR user keeps the newest 3 sign-ins i
  assert.deepEqual(parseSessionLimitExceptions().slice(4),HR_THREE.map(login=>({login,allowed:3})));
  const {db,pool}=await open();
  try{
-  await initializeSingleLogin(pool);
+  await initializeSingleLogin(pool,{limit:2});
   current=(sql,values)=>db.query(sql,values);
   const store=createSessionStore(pool);
   for(const login of HR_THREE)for(const permissions of [{application:'HR'},{}]){
@@ -94,7 +94,7 @@ test('each Site HR, Regional HR and listed HR user keeps the newest 3 sign-ins i
 test('force close ends every sign-in of that user in that application, never the administrator\'s own',async()=>{
  const {db,pool}=await open();
  try{
-  await initializeSingleLogin(pool);
+  await initializeSingleLogin(pool,{limit:2});
   current=(sql,values)=>db.query(sql,values);
   const store=createSessionStore(pool);
   const hr=await signIns(store,'siteuser',2,{application:'HR'}),fleet=await signIns(store,'siteuser',1),someone=await signIns(store,'other',2,{application:'HR'});
@@ -105,5 +105,29 @@ test('force close ends every sign-in of that user in that application, never the
   assert.deepEqual([...await live(store,hr),...await live(store,fleet),...await live(store,someone)],[false,false,true,true,true]);
   // An administrator closing the second sign-in of the same account keeps the one in use.
   assert.deepEqual(await userSessionsToClose(pool,await idOf(someone[0]),someone[1]),[await idOf(someone[0])]);
+ }finally{await db.close();}
+});
+
+// MIS team, 29 Dec 2026 (evening): "System is throwing users out from the MIS and HR While using ... Fix this issue
+// permanently for everyone". A login used on more PCs than its allowance kept ending its oldest sign-in, and Caliber One
+// then signed that window out of MIS and HR. The tests above state their own limit of 2; this one runs the real default.
+test('as released, every login keeps its newest 10 sign-ins in every application, listed or not',async()=>{
+ const {db,pool}=await open();
+ try{
+  await initializeSingleLogin(pool);
+  const store=createSessionStore(pool);
+  for(const permissions of [{},{application:'MIS'},{application:'HR'}]){
+   for(const login of ['siteuser','MohitChadda','rajnishgiri']){
+    const first=await signIns(store,login,10,permissions);
+    assert.deepEqual(await live(store,first),Array(10).fill(true),`${login} ${permissions.application||'Fleet'}: ten people on one login all stay signed in`);
+    const eleventh=await signIns(store,login,1,permissions);
+    assert.deepEqual(await live(store,[...first,...eleventh]),[false,...Array(10).fill(true)],`${login} ${permissions.application||'Fleet'}: the 11th ends only the oldest`);
+   }
+  }
+  // A list in the Azure setting that still says 3 lowers nobody.
+  await initializeSingleLogin(pool,{exceptions:'siteuser=3'});
+  const again=await signIns(store,'siteuser',1);
+  const {rows}=await db.query("SELECT count(*)::int AS n FROM user_current_sessions WHERE login='siteuser' AND application='BDMS'");
+  assert.equal(rows[0].n,10);assert.ok(await store.get(again[0]));
  }finally{await db.close();}
 });
