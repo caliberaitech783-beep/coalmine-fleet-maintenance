@@ -18,7 +18,7 @@ test('an HR grant on the Pulse session leaves other HR sign-ins alone and ends w
  try{
   await db.exec("CREATE TABLE app_metadata(key TEXT PRIMARY KEY,value TEXT);CREATE TABLE master_records(id BIGSERIAL PRIMARY KEY,master_name TEXT,record_data JSONB);CREATE TABLE auth_sessions(token UUID PRIMARY KEY,role TEXT,employee_name TEXT,login_name TEXT,user_type TEXT,assigned_role TEXT,permissions JSONB,created_at TIMESTAMPTZ DEFAULT NOW(),last_seen_at TIMESTAMPTZ DEFAULT NOW(),session_public_id TEXT UNIQUE DEFAULT gen_random_uuid()::text);");
   const pool={query:(sql,params)=>sql.split(';').filter(x=>x.trim()).length>1?db.exec(sql):db.query(sql,params)};
-  await initializeSingleLogin(pool);
+  await initializeSingleLogin(pool,{limit:2});
   const routes=new Map();
   const sessionStore=createSessionStore(pool);
   const identity=installPulseApplicationIdentity({post:(url,handler)=>routes.set(url,handler),options:()=>{}},{pool,sessionStore});
