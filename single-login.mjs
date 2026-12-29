@@ -4,7 +4,11 @@
 // N sign-ins per application (Fleet, Accounts, Tender, MIS, HR …) at once; everyone else keeps one.
 // Owner, 5 Dec 2026: "allow 3 id login together for Manishchadda ID" — manishchadda=3 as well,
 // then "also allow 3 logins for rahulchadda" — rahulchadda=3, then "also allow 3 logins for anoop" — anoop=3.
-export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3,rahulchadda=3,anoop=3';
+// Owner, 29 Dec 2026: "Give all site hr and his senior team to login 3 users at a time" — the 7 Site HRs and the 2
+// Regional HRs of HR Pulse (caliber-hr server/person-form-approvers.mjs). A Site HR's second PC was ending the first.
+export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3,rahulchadda=3,anoop=3,'
+ +'adapalakshmanarao=3,deepaknoriya=3,ankittiwari=3,yogeshlaxmansorte=3,manoharsheshraodeoke=3,amitsinghraghuwanshi=3,dhananjayjaiswal=3,'
+ +'viratsingh=3,vinodpinjarkar=3';
 export function parseSessionLimitExceptions(value=DEFAULT_SESSION_LIMIT_EXCEPTIONS){
  const limits=new Map();
  for(const part of String(value??'').split(/[,;\s]+/)){
