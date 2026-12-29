@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
-import {initializeSingleLogin,parseSessionLimitExceptions} from '../single-login.mjs';
+import {initializeSingleLogin,parseSessionLimitExceptions,userSessionsToClose} from '../single-login.mjs';
 import {createSessionStore} from '../auth-session.mjs';
 
 // Owner, 28 Nov 2026: "for mohitchadda user id i can login in 3 login at a time in all ... and for
-// others it is ok". mohitchadda keeps his newest 3 sign-ins per application; everyone else keeps one.
+// others it is ok". mohitchadda keeps his newest 3 sign-ins per application; everyone else keeps two
+// (owner, 29 Dec 2026; one until then).
 const schema=`CREATE TABLE app_metadata(key TEXT PRIMARY KEY,value TEXT);CREATE TABLE auth_sessions(token UUID PRIMARY KEY,session_public_id TEXT UNIQUE DEFAULT gen_random_uuid()::text,role TEXT,employee_name TEXT,login_name TEXT,user_type TEXT,assigned_role TEXT,permissions JSONB,created_at TIMESTAMPTZ DEFAULT NOW(),last_seen_at TIMESTAMPTZ DEFAULT NOW());`;
 const open=async()=>{const db=new PGlite();await db.exec(schema);current=(sql,args)=>db.query(sql,args);return {db,pool:{query:(sql,args)=>!args&&sql.includes(';')?db.exec(sql):db.query(sql,args)}};};
 const signIns=async(store,login,count,permissions={})=>{const tokens=[];for(let i=0;i<count;i++){const token=randomUUID();tokens.push(token);await store.create({token,login,name:login,role:'normal',permissions});}return tokens;};
@@ -21,7 +22,7 @@ test('the setting reads login=count, at most 10, one entry per login',()=>{
  assert.deepEqual(parseSessionLimitExceptions(''),[]);
 });
 
-test('mohitchadda, manishchadda, rahulchadda and anoop keep their newest 3 sign-ins in every application; others keep one',async()=>{
+test('mohitchadda, manishchadda, rahulchadda and anoop keep their newest 3 sign-ins in every application; others keep two',async()=>{
  const {db,pool}=await open();
  try{
   await initializeSingleLogin(pool);
@@ -41,8 +42,9 @@ test('mohitchadda, manishchadda, rahulchadda and anoop keep their newest 3 sign-
    const anoop=await signIns(store,'Anoop',4,permissions);
    assert.deepEqual(await live(store,anoop),[false,true,true,true],`${permissions.application||'Fleet'}: anoop keeps 3, the 4th ends only his oldest`);
    assert.deepEqual([...await live(store,owner),...await live(store,manish),...await live(store,rahul)],[false,true,true,true,false,true,true,true,false,true,true,true],`${permissions.application||'Fleet'}: anoop's sign-ins never end the other three`);
-   const other=await signIns(store,'siteuser',2,permissions);
-   assert.deepEqual(await live(store,other),[false,true],`${permissions.application||'Fleet'}: everyone else keeps one`);
+   // Owner, 29 Dec 2026: "all the rest of the users should be given the option to log in twice".
+   const other=await signIns(store,'siteuser',3,permissions);
+   assert.deepEqual(await live(store,other),[false,true,true],`${permissions.application||'Fleet'}: everyone else keeps two`);
   }
   const before=(await db.query("SELECT session_id FROM user_current_sessions WHERE login='mohitchadda' ORDER BY session_id")).rows;
   await initializeSingleLogin(pool);
@@ -50,7 +52,7 @@ test('mohitchadda, manishchadda, rahulchadda and anoop keep their newest 3 sign-
   await initializeSingleLogin(pool,{exceptions:''});
   const after=await signIns(store,'mohitchadda',1);
   const {rows}=await db.query("SELECT count(*)::int AS n FROM user_current_sessions WHERE login='mohitchadda' AND application='BDMS'");
-  assert.equal(rows[0].n,1,'taken off the list, his next sign-in leaves only itself');
+  assert.equal(rows[0].n,2,'taken off the list, his next sign-in leaves the usual two');
   assert.ok(await store.get(after[0]));
  }finally{await db.close();}
 });
@@ -75,7 +77,7 @@ test('a server already running the one-per-application table upgrades without si
 const HR_THREE=['adapalakshmanarao','deepaknoriya','ankittiwari','yogeshlaxmansorte','manoharsheshraodeoke','amitsinghraghuwanshi','dhananjayjaiswal','viratsingh','vinodpinjarkar',
  // Owner, 29 Dec 2026, on the list of 16 active HR Pulse users: "Give 3 I'd access to this users".
  'rajnishgiri','swapnildawande','rohit','mayuriumate','chitranjan','arjunkeshri','sachintumdam','tushardharmadasfulzele','mohdshabbir','satyam','nirajpandey','vivek','rahulnimsarkar','vasudegala','sanketdeshkar','gulnawaz'];
-test('each Site HR, Regional HR and listed HR user keeps the newest 3 sign-ins in every application; others keep one',async()=>{
+test('each Site HR, Regional HR and listed HR user keeps the newest 3 sign-ins in every application; others keep two',async()=>{
  assert.deepEqual(parseSessionLimitExceptions().slice(4),HR_THREE.map(login=>({login,allowed:3})));
  const {db,pool}=await open();
  try{
@@ -85,6 +87,23 @@ test('each Site HR, Regional HR and listed HR user keeps the newest 3 sign-ins i
   for(const login of HR_THREE)for(const permissions of [{application:'HR'},{}]){
    assert.deepEqual(await live(store,await signIns(store,login.toUpperCase(),4,permissions)),[false,true,true,true],`${login} ${permissions.application||'Fleet'}`);
   }
-  assert.deepEqual(await live(store,await signIns(store,'siteuser',2,{application:'HR'})),[false,true]);
+  assert.deepEqual(await live(store,await signIns(store,'siteuser',3,{application:'HR'})),[false,true,true]);
+ }finally{await db.close();}
+});
+
+test('force close ends every sign-in of that user in that application, never the administrator\'s own',async()=>{
+ const {db,pool}=await open();
+ try{
+  await initializeSingleLogin(pool);
+  current=(sql,values)=>db.query(sql,values);
+  const store=createSessionStore(pool);
+  const hr=await signIns(store,'siteuser',2,{application:'HR'}),fleet=await signIns(store,'siteuser',1),someone=await signIns(store,'other',2,{application:'HR'});
+  const idOf=async token=>(await db.query('SELECT session_public_id AS id FROM auth_sessions WHERE token=$1',[token])).rows[0].id;
+  const closed=await userSessionsToClose(pool,await idOf(hr[1]),'not-a-token');
+  assert.equal(closed.length,2);
+  await db.query('DELETE FROM auth_sessions WHERE session_public_id=ANY($1::text[])',[closed]);
+  assert.deepEqual([...await live(store,hr),...await live(store,fleet),...await live(store,someone)],[false,false,true,true,true]);
+  // An administrator closing the second sign-in of the same account keeps the one in use.
+  assert.deepEqual(await userSessionsToClose(pool,await idOf(someone[0]),someone[1]),[await idOf(someone[0])]);
  }finally{await db.close();}
 });

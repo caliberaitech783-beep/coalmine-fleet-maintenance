@@ -1,12 +1,15 @@
 // New logins replace older logins in the same application. Opening another
 // authorized workspace must not kick a user out of the first workspace.
 // Owner, 28 Nov 2026: the logins in SESSION_LIMIT_EXCEPTIONS (default mohitchadda=3) keep their newest
-// N sign-ins per application (Fleet, Accounts, Tender, MIS, HR …) at once; everyone else keeps one.
+// N sign-ins per application (Fleet, Accounts, Tender, MIS, HR …) at once; everyone else keeps DEFAULT_SESSION_LIMIT.
 // Owner, 5 Dec 2026: "allow 3 id login together for Manishchadda ID" — manishchadda=3 as well,
 // then "also allow 3 logins for rahulchadda" — rahulchadda=3, then "also allow 3 logins for anoop" — anoop=3.
 // Owner, 29 Dec 2026: "Give all site hr and his senior team to login 3 users at a time" — the 7 Site HRs and the 2
 // Regional HRs of HR Pulse (caliber-hr server/person-form-approvers.mjs). A Site HR's second PC was ending the first.
 // The same day, on a list of 16 active HR Pulse users: "Give 3 I'd access to this users".
+// Owner, 29 Dec 2026: "all the rest of the users should be given the option to log in twice": every login not listed
+// below keeps its newest 2 sign-ins per application (one until then).
+export const DEFAULT_SESSION_LIMIT=2;
 export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3,rahulchadda=3,anoop=3,'
  +'adapalakshmanarao=3,deepaknoriya=3,ankittiwari=3,yogeshlaxmansorte=3,manoharsheshraodeoke=3,amitsinghraghuwanshi=3,dhananjayjaiswal=3,'
  +'viratsingh=3,vinodpinjarkar=3,'
@@ -51,7 +54,7 @@ export async function initializeSingleLogin(pool,{exceptions=process.env.SESSION
    -- The same lock as createForVerifiedDevice, so concurrent sign-ins of one account take turns.
    PERFORM pg_advisory_xact_lock(hashtext('login:'||wanted_application||':'||wanted_login));
    SELECT max_sessions INTO allowed FROM session_limit_exceptions WHERE login=wanted_login;
-   allowed:=GREATEST(1,COALESCE(allowed,1));
+   allowed:=GREATEST(1,COALESCE(allowed,${DEFAULT_SESSION_LIMIT}));
    INSERT INTO user_current_sessions(login,application,session_id,selected_at,selected_order)
     VALUES(wanted_login,wanted_application,NEW.session_public_id,clock_timestamp(),nextval('user_current_sessions_order'))
     ON CONFLICT(session_id) DO UPDATE SET selected_at=EXCLUDED.selected_at,selected_order=EXCLUDED.selected_order;
@@ -70,10 +73,22 @@ export async function initializeSingleLogin(pool,{exceptions=process.env.SESSION
  ORDER BY lower(trim(login_name)),COALESCE(NULLIF(permissions->>'application',''),'BDMS'),created_at DESC,last_seen_at DESC,session_public_id DESC
  ON CONFLICT DO NOTHING;
  INSERT INTO app_metadata(key,value) VALUES('single_session_initialized',NOW()::text) ON CONFLICT(key) DO NOTHING;`);
- // The list follows the setting at every start: a login taken off it goes back to one sign-in for its next one.
+ // The list follows the setting at every start: a login taken off it goes back to DEFAULT_SESSION_LIMIT at its next sign-in.
  const wanted=parseSessionLimitExceptions(exceptions);
  await pool.query('DELETE FROM session_limit_exceptions WHERE NOT (login = ANY($1::text[]))',[wanted.map(item=>item.login)]);
  for(const {login,allowed} of wanted)await pool.query('INSERT INTO session_limit_exceptions(login,max_sessions) VALUES($1,$2) ON CONFLICT(login) DO UPDATE SET max_sessions=EXCLUDED.max_sessions',[login,allowed]);
+}
+
+// Force close from User Sessions (one row per user) ends every current sign-in of that user in that application, or a
+// person signed in on two devices would stay in on the other. The administrator's own sign-in is never among them.
+export async function userSessionsToClose(pool,sessionId,currentToken=''){
+ const {rows}=await pool.query(`SELECT s.session_public_id AS id FROM auth_sessions s
+  JOIN auth_sessions chosen ON chosen.session_public_id=$1
+  WHERE s.token::text<>$2 AND (s.session_public_id=$1 OR (COALESCE(trim(chosen.login_name),'')<>''
+   AND lower(trim(s.login_name))=lower(trim(chosen.login_name))
+   AND COALESCE(NULLIF(s.permissions->>'application',''),'BDMS')=COALESCE(NULLIF(chosen.permissions->>'application',''),'BDMS')
+   AND EXISTS(SELECT 1 FROM user_current_sessions c WHERE c.session_id=s.session_public_id)))`,[sessionId,String(currentToken||'')]);
+ return rows.map(row=>row.id);
 }
 
 // Return one row per account while retaining the current browser's action target.

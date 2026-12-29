@@ -14,7 +14,7 @@ import {registerLmvFleet} from './lmv-fleet-api.mjs';
 import {createLiveSnapshot,createSerialLane} from './live-snapshot.mjs';
 import {registerFullBackup} from './full-backup.mjs';
 import {telegramNotificationText,telegramReportText} from './telegram-message-format.mjs';
-import {groupCurrentUserSessions} from './single-login.mjs';
+import {groupCurrentUserSessions,userSessionsToClose} from './single-login.mjs';
 import {registerHourlyBreakdownPreview} from './hourly-breakdown-preview.mjs';
 import {hourlyBreakdownSiteSchedules} from './hourly-breakdown-schedule.mjs';
 import {employeeLoginHandler,employeeLoginSchema,blockedMessage} from './employee-login.mjs';
@@ -3452,9 +3452,10 @@ app.delete('/api/user-sessions/:sessionId',requireSuper,requireAdministrator,asy
       FROM auth_sessions WHERE session_public_id=$1`,[sessionId]);
     if(!target.rows.length)return res.status(404).json({error:'This session is no longer active.'});
     if(target.rows[0].token===currentToken)return res.status(400).json({error:'Your current session cannot be force closed from this page. Use Sign out instead.'});
+    const closing=await userSessionsToClose(pool,sessionId,currentToken);
     await pool.query(`UPDATE remote_assistance_sessions SET status='Ended',ended_at=NOW(),expires_at=NOW()
-      WHERE target_session_public_id=$1 AND status=ANY($2::text[])`,[sessionId,REMOTE_ASSISTANCE_LIVE_STATUSES]);
-    await pool.query('DELETE FROM auth_sessions WHERE session_public_id=$1',[sessionId]);
+      WHERE target_session_public_id=ANY($1::text[]) AND status=ANY($2::text[])`,[closing,REMOTE_ASSISTANCE_LIVE_STATUSES]);
+    await pool.query('DELETE FROM auth_sessions WHERE session_public_id=ANY($1::text[])',[closing]);
     req.audit={eventType:'Security',module:'User sessions',action:'Force close session',targetType:'User session',targetReference:target.rows[0].login||target.rows[0].name||sessionId,changedFields:[]};
     res.status(204).end();
   }catch(error){next(error)}

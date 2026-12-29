@@ -47,8 +47,10 @@ test('an HR grant on the Pulse session leaves other HR sign-ins alone and ends w
   assert.equal(still.length,1,'HR sign out does not sign out of Pulse');
 
   const again=(await identity.attachPulseSessionGrant(row,'HR',pulse)).grant;
+  // Owner, 29 Dec 2026: two sign-ins for every login, so the second Pulse sign-in elsewhere leaves it alone.
   await pulseSession();
-  assert.equal((await call('validate',{grant:again})).status,401,'a Pulse sign-in elsewhere ends it, like Diesel');
+  await pulseSession();
+  assert.equal((await call('validate',{grant:again})).status,401,'the third Pulse sign-in ends it, like Diesel');
   const fresh=await pulseSession();
   const third=(await identity.attachPulseSessionGrant(row,'HR',fresh)).grant;
   await db.query('DELETE FROM auth_sessions WHERE token=$1',[fresh]);

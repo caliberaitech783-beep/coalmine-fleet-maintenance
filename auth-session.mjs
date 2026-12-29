@@ -28,6 +28,10 @@ export function createSessionStore(pool, {
           if (rows[0]) token = rows[0].token;
         }
         const transactionStore = createSessionStore(client, {maxAgeDays: boundedMaxAgeDays});
+        // One browser holds one sign-in: a new one there ends its own earlier one, not another device's.
+        if (login && details.deviceId) await client.query(`DELETE FROM user_current_sessions c USING auth_sessions s
+          WHERE s.session_public_id=c.session_id AND c.login=$1 AND c.application=$2 AND s.device_id=$3 AND s.token<>$4::uuid`,
+          [login, application, details.deviceId, token]);
         await transactionStore.create({...session, token});
         await transactionStore.touch(token, details);
         await client.query('COMMIT');
