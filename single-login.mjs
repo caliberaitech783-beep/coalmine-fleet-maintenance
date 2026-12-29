@@ -6,9 +6,12 @@
 // then "also allow 3 logins for rahulchadda" — rahulchadda=3, then "also allow 3 logins for anoop" — anoop=3.
 // Owner, 29 Dec 2026: "Give all site hr and his senior team to login 3 users at a time" — the 7 Site HRs and the 2
 // Regional HRs of HR Pulse (caliber-hr server/person-form-approvers.mjs). A Site HR's second PC was ending the first.
+// The same day, on a list of 16 active HR Pulse users: "Give 3 I'd access to this users".
 export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3,rahulchadda=3,anoop=3,'
  +'adapalakshmanarao=3,deepaknoriya=3,ankittiwari=3,yogeshlaxmansorte=3,manoharsheshraodeoke=3,amitsinghraghuwanshi=3,dhananjayjaiswal=3,'
- +'viratsingh=3,vinodpinjarkar=3';
+ +'viratsingh=3,vinodpinjarkar=3,'
+ +'rajnishgiri=3,swapnildawande=3,rohit=3,mayuriumate=3,chitranjan=3,arjunkeshri=3,sachintumdam=3,tushardharmadasfulzele=3,'
+ +'mohdshabbir=3,satyam=3,nirajpandey=3,vivek=3,rahulnimsarkar=3,vasudegala=3,sanketdeshkar=3,gulnawaz=3';
 export function parseSessionLimitExceptions(value=DEFAULT_SESSION_LIMIT_EXCEPTIONS){
  const limits=new Map();
  for(const part of String(value??'').split(/[,;\s]+/)){

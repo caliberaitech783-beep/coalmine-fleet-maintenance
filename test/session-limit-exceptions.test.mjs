@@ -72,8 +72,10 @@ test('a server already running the one-per-application table upgrades without si
 });
 
 // Owner, 29 Dec 2026: "Give all site hr and his senior team to login 3 users at a time": the 7 Site HRs and the 2 Regional HRs.
-const HR_THREE=['adapalakshmanarao','deepaknoriya','ankittiwari','yogeshlaxmansorte','manoharsheshraodeoke','amitsinghraghuwanshi','dhananjayjaiswal','viratsingh','vinodpinjarkar'];
-test('each Site HR and Regional HR keeps the newest 3 sign-ins in every application; others keep one',async()=>{
+const HR_THREE=['adapalakshmanarao','deepaknoriya','ankittiwari','yogeshlaxmansorte','manoharsheshraodeoke','amitsinghraghuwanshi','dhananjayjaiswal','viratsingh','vinodpinjarkar',
+ // Owner, 29 Dec 2026, on the list of 16 active HR Pulse users: "Give 3 I'd access to this users".
+ 'rajnishgiri','swapnildawande','rohit','mayuriumate','chitranjan','arjunkeshri','sachintumdam','tushardharmadasfulzele','mohdshabbir','satyam','nirajpandey','vivek','rahulnimsarkar','vasudegala','sanketdeshkar','gulnawaz'];
+test('each Site HR, Regional HR and listed HR user keeps the newest 3 sign-ins in every application; others keep one',async()=>{
  assert.deepEqual(parseSessionLimitExceptions().slice(4),HR_THREE.map(login=>({login,allowed:3})));
  const {db,pool}=await open();
  try{
