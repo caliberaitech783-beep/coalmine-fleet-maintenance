@@ -1,3 +1,4 @@
+import {followCaliberOneTab} from './caliber-one-tab.mjs';
 import {singleProbe,backoff} from './probe-control.mjs';
 import {lockBodyScroll} from './body-scroll-lock.mjs';
 import {buildClosureFollowupReport} from './closure-followup-report.mjs';
@@ -397,6 +398,8 @@ import { breakdownTrendExport, fleetSectionExport, requestLifecycleExport, throu
 import {dailyBdRecordsForMetric} from "./daily-bd-balance.mjs";
 import "./dashboard-readability.css";
 import "./dashboard-spacing.css";
+// Inside Caliber One, a tab that is not the open one counts as a hidden page (caliber-one-tab.mjs).
+followCaliberOneTab();
 import "./mobile-phone-optimization.css";
 import "./dashboard-night.css";
 import "./no-motion.css";

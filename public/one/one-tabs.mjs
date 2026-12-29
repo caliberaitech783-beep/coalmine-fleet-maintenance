@@ -84,3 +84,13 @@ export function preloadOrder(openKey, apps = APPS) {
   const index = Math.max(0, apps.findIndex(app => app.key === openKey));
   return [...apps.slice(index + 1), ...apps.slice(0, index)].map(app => app.key);
 }
+
+// A tab that is not the open one is told so, and told again when it is opened (29 Dec 2026). Each
+// website then counts itself as a hidden page and stops its background refreshes until it is opened,
+// the same as when the person switches to another browser tab. Before this, all four websites kept
+// refreshing in every open window, whichever tab the person was looking at.
+export const TAB_OPEN_MESSAGE = 'caliber-one:tab';
+export const TAB_OPEN_QUESTION = 'caliber-one:tab?';
+export function tabOpenMessage(key, shownKey) {
+  return { type: TAB_OPEN_MESSAGE, open: key === shownKey };
+}

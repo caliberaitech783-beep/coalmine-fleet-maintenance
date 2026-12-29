@@ -1,5 +1,5 @@
 const menus=profile=>[...(profile.permissions?.misDesktopAccess||[]),...(profile.permissions?.misMobileAccess||[])];
-export function installMisPulseBridge(app,{identity,readRequests,readAllRequests=null,readMasters,readTransfers=null,readFleet,verifyRequest,equipmentChanges=null,vehicleTransfers=null}){
+export function installMisPulseBridge(app,{identity,readRequests,readAllRequests=null,readRequestChanges=null,readMasters,readTransfers=null,readFleet,verifyRequest,equipmentChanges=null,vehicleTransfers=null}){
  app.post('/api/integrations/mis/pulse',async(req,res,next)=>{
   res.set('Cache-Control','no-store');req.audit=false;
   try{
@@ -37,6 +37,9 @@ export function installMisPulseBridge(app,{identity,readRequests,readAllRequests
    // Pulse-II keeps its own copy of the whole breakdown list (read once a minute) so BD hours on
    // VLB/ELB cards never wait on Pulse; only a Pulse Master Sync login may read every site.
    if(action==='breakdown-mirror'&&readAllRequests&&allowed.includes('Pulse Master Sync'))return res.json(await readAllRequests(profile));
+   // The same copy, kept up to date with only the rows that changed since the caller's last read
+   // (mis-breakdown-changes.mjs). `since` is the cursor of that read; without one the whole list is sent.
+   if(action==='breakdown-mirror-changes'&&readRequestChanges&&allowed.includes('Pulse Master Sync'))return res.json(await readRequestChanges({since:typeof req.body?.since==='string'?req.body.since:null}));
    if(action==='verify'&&tripAccess){
     const reference=String(req.body?.reference||'').trim();
     const payload=req.body?.payload;

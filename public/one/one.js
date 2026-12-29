@@ -1,4 +1,4 @@
-import { APPS, STORAGE_KEY, PULSE_SESSION_KEY, SIGN_OUT_MESSAGE, appByKey, frameUrl, initialKey, frameAllow, keyFromShortcut, preloadMayStart, preloadOrder, pulseTokenFrom, signOutTargets } from './one-tabs.mjs';
+import { TAB_OPEN_QUESTION, tabOpenMessage, APPS, STORAGE_KEY, PULSE_SESSION_KEY, SIGN_OUT_MESSAGE, appByKey, frameUrl, initialKey, frameAllow, keyFromShortcut, preloadMayStart, preloadOrder, pulseTokenFrom, signOutTargets } from './one-tabs.mjs';
 
 // Caliber One must never open inside one of its own tabs (a link to /one/ from inside Pulse).
 if (window.self !== window.top) {
@@ -18,6 +18,17 @@ function start() {
   const frames = new Map();
   const tabs = new Map();
   let current = '';
+  // The tab on screen (the Pulse sign-in while signed out). Every frame is told whether it is this one.
+  let shownKey = '';
+  // The message holds nothing private (open or not), and a tab can be at Pulse's sign-in or at its
+  // own website, so it is sent whatever page the frame holds.
+  const tellTab = key => {
+    try { frames.get(key)?.contentWindow?.postMessage(tabOpenMessage(key, shownKey), '*'); } catch { /* frame not ready */ }
+  };
+  window.addEventListener('message', event => {
+    if (event.data?.type !== TAB_OPEN_QUESTION) return;
+    for (const [key, frame] of frames) if (frame.contentWindow === event.source) tellTab(key);
+  });
   let preloadStarted = false;
   // When any tab last finished loading a page, and whether this window signed in itself just now.
   let lastLoadAt = 0;
@@ -69,6 +80,7 @@ function start() {
       tabs.get(key).dataset.state = 'ready';
       lastLoadAt = Date.now();
       listenForShortcuts(frame);
+      tellTab(key);
       if (key === current) startPreload();
     });
     frame.src = frameUrl(app, { justSignedIn });
@@ -85,6 +97,8 @@ function start() {
     const shown = signedIn ? key : 'pulse';
     frameFor(shown);
     for (const [otherKey, frame] of frames) frame.classList.toggle('is-open', otherKey === shown);
+    shownKey = shown;
+    for (const otherKey of frames.keys()) tellTab(otherKey);
     hint.hidden = signedIn;
     for (const [otherKey, tab] of tabs) {
       tab.setAttribute('aria-selected', String(otherKey === key));

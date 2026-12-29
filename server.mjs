@@ -23,6 +23,7 @@ import {prepareHrCredentials} from './hr-credentials.mjs';
 import {hrAccessManagementRequested} from './hr-permissions.mjs';
 import {installPulseApplicationIdentity,pulseLeaveProfile} from './pulse-application-identity.mjs';
 import {installMisPulseBridge} from './mis-pulse-bridge.mjs';
+import {createBreakdownChangesReader} from './mis-breakdown-changes.mjs';
 import {createMisVehicleTransfers} from './mis-vehicle-transfer.mjs';
 import {createEquipmentMasterChanges,registerEquipmentMasterChanges} from './equipment-master-changes.mjs';
 import {installMisLoginHandoff} from './mis-login-handoff.mjs';
@@ -1736,11 +1737,33 @@ registerEquipmentMasterChanges(app,{service:equipmentMasterChanges,requireSuper,
  audit:(req,{action,reference,details})=>{req.audit={eventType:'Master data',module:'Equipment master',action,targetType:'Equipment master',targetReference:reference,changedFields:[],details};}});
 let verifyMisTripCard;
 const readMisBridgeFeed=()=>misBridgeFeedCache.read(async()=>(await pool.query(`SELECT ${requestProjection} FROM maintenance_requests WHERE archived_at IS NULL ORDER BY created_at DESC`)).rows);
+// Pulse-II's breakdown copy asks only for what changed since its last read (mis-breakdown-changes.mjs).
+// The bridge sends rows as its whole list does (as read); the service account's route below sends
+// them as GET /api/requests does for the same login (door numbers, daily remarks, hidden records).
+// Made at the first call: requestProjection is declared further down this file.
+let bridgeBreakdownChanges=null;
+const readBridgeBreakdownChanges=options=>(bridgeBreakdownChanges||=createBreakdownChangesReader({pool,projection:requestProjection}))(options);
+const BREAKDOWN_CHANGE_SOURCES=[
+ {table:'production_first_trip_acceptances',reference:'request_reference'},
+ {table:'maintenance_daily_remarks',reference:'request_reference'},
+];
+app.get('/api/requests/changes',requireSession,async(req,res,next)=>{
+ try{
+  // Only a login that GET /api/requests gives every site: an administrator, not a manager.
+  if(req.session.role!=='super'||req.session.permissions?.adminLevel==='Manager')return res.status(403).json({error:'Only a Pulse administrator can read breakdown changes.'});
+  const read=createBreakdownChangesReader({pool,projection:requestProjection,followed:BREAKDOWN_CHANGE_SOURCES,revisionKey:'master-data',
+   prepare:(rows,client)=>attachDailyRemarks(rows,client),visible:rows=>requestsVisibleToSession(rows,req.session)});
+  const answer=await read({since:typeof req.query?.since==='string'?req.query.since:null});
+  res.set('Cache-Control','private, no-store');
+  res.json(answer);
+ }catch(error){next(error)}
+});
 installMisPulseBridge(app,{identity:misCredentialIdentity,
  // The feed and the fleet are read once per window for every Pulse-II caller (misBridgeFeedCache,
  // misBridgeFleetCache); the caller's own site scope is still applied on every call.
  readRequests:async profile=>{const user=await currentUserRecord(profile),scope=userSiteScope(user);const rows=await readMisBridgeFeed();return rows.filter(row=>reportScopeIncludesSite(scope,row.site));},
  readAllRequests:async()=>readMisBridgeFeed(),
+ readRequestChanges:readBridgeBreakdownChanges,
  readFleet:async(profile,site)=>{
   const user=await currentUserRecord(profile);
   const assigned=userSiteSelection(user);
