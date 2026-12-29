@@ -1751,7 +1751,21 @@ app.get('/api/requests/changes',requireSession,async(req,res,next)=>{
  try{
   // Only a login that GET /api/requests gives every site: an administrator, not a manager.
   if(req.session.role!=='super'||req.session.permissions?.adminLevel==='Manager')return res.status(403).json({error:'Only a Pulse administrator can read breakdown changes.'});
-  const read=createBreakdownChangesReader({pool,projection:requestProjection,followed:BREAKDOWN_CHANGE_SOURCES,revisionKey:'master-data',
+  // The whole list is the one GET /api/requests keeps for every Pulse screen (same query, same cache
+  // entry), so a whole read usually costs no new read of the table.
+  const joined=requestProjection.replace(/\(SELECT (.+?) FROM production_first_trip_acceptances pfta WHERE pfta\.request_reference=maintenance_requests\.reference\)/g,'$1');
+  const source=`maintenance_requests LEFT JOIN (
+      SELECT request_reference, production_first_trip_at, production_first_trip_by,
+        production_first_trip_login, production_first_trip_remark
+      FROM production_first_trip_acceptances
+    ) pfta ON pfta.request_reference=maintenance_requests.reference`;
+  const whole=async()=>{
+   const revisions=JSON.stringify(await currentDataRevisions(['request-feed','master-data']));
+   return (await requestFeedCache.readLatest(async()=>attachDailyRemarks((await pool.query(`SELECT ${joined} FROM ${source} WHERE archived_at IS NULL ORDER BY created_at DESC`)).rows,pool),revisions,'workflow')).value;
+  };
+  const read=createBreakdownChangesReader({pool,projection:requestProjection,followed:BREAKDOWN_CHANGE_SOURCES,whole,
+   // attachDailyRemarks writes each breakdown's door number from these two masters.
+   shapedBy:{table:'master_records',where:"master_name IN ('Equipment master','LMV master')"},
    prepare:(rows,client)=>attachDailyRemarks(rows,client),visible:rows=>requestsVisibleToSession(rows,req.session)});
   const answer=await read({since:typeof req.query?.since==='string'?req.query.since:null});
   res.set('Cache-Control','private, no-store');

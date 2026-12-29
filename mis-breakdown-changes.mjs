@@ -13,18 +13,24 @@
 // What this cannot see, and how the caller still stays exact:
 //  - a deleted breakdown: the answer carries the number of rows the caller should hold (`total`);
 //    the caller compares it after applying the changes and reads the whole list when they differ;
-//  - a change of the masters that shape a row (`revisionKey`): it is part of the cursor, and a
-//    cursor made under another revision is answered with the whole list.
+//  - a change of the master records that shape a row (`shapedBy`, the equipment whose door number
+//    is written on each breakdown): how many there are is part of the cursor, and a cursor made
+//    with another number, or any such record written since the cursor, is answered with the whole list.
 // A changed row the caller must no longer hold (archived, or not visible to it) is named in `removed`.
+//
+// The whole list (`whole`) is read by the caller's ordinary reader, after the cursor is taken and
+// outside this read's transaction, so it can be the list Pulse already keeps for its own screens.
+// (The first release read it afresh inside the transaction: 25 to 50 s with daily remarks, past the
+// gateway's 30 s; and it used the master-data revision, which any user or transfer change moves.)
 const DIGITS=/^\d{1,20}$/;
 const TOO_OLD=1_000_000_000n;
 const XID_SPAN=4_294_967_296n;
 
 /** The 32-bit transaction number of a cursor, or null when the cursor cannot be used. */
 export function usableCursor(since,current){
-  const [from,fromRevision='']=String(since??'').split('.');
-  const [now,revision='']=String(current??'').split('.');
-  if(!DIGITS.test(from)||!DIGITS.test(now)||fromRevision!==revision)return null;
+  const [from,fromShape='']=String(since??'').split('.');
+  const [now,shape='']=String(current??'').split('.');
+  if(!DIGITS.test(from)||!DIGITS.test(now)||fromShape!==shape)return null;
   const start=BigInt(from),end=BigInt(now);
   if(start>end||end-start>TOO_OLD)return null;
   const xid=start%XID_SPAN;
@@ -41,33 +47,40 @@ const FOLLOWED=[
 
 // prepare(rows,client): what the caller's ordinary list does to rows after reading them.
 // visible(rows): the rows of those the caller may hold. Both default to "as read".
-export function createBreakdownChangesReader({pool,projection,prepare=async rows=>rows,visible=rows=>rows,followed=FOLLOWED,revisionKey=null}){
+// whole(): the caller's whole list, already prepared. Default: read here.
+// shapedBy: {table,where} the master records that shape a row.
+export function createBreakdownChangesReader({pool,projection,prepare=async rows=>rows,visible=rows=>rows,followed=FOLLOWED,whole=null,shapedBy=null}){
   const table='maintenance_requests',order='ORDER BY created_at DESC';
   const changedElsewhere=followed.map(({table:other,reference})=>`OR reference IN (SELECT ${reference} FROM ${other} WHERE age(xmin)<=age($1::xid))`).join('\n');
+  const shape=shapedBy?`(SELECT count(*) FROM ${shapedBy.table} WHERE ${shapedBy.where})::text`:'NULL';
   return async function readBreakdownChanges({since=null}={}){
     const client=await pool.connect();
+    let cursor,answer=null;
     try{
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const head=(await client.query(`SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS xmin,
-        ${revisionKey?'(SELECT revision::text FROM data_revisions WHERE revision_key=$1)':'NULL'} AS revision`,revisionKey?[revisionKey]:[])).rows[0];
-      const cursor=revisionKey?`${head.xmin}.${head.revision??'0'}`:head.xmin;
-      const from=usableCursor(since,cursor);
-      let rows,removed=[],total;
+      const head=(await client.query(`SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS xmin,${shape} AS shape`)).rows[0];
+      cursor=shapedBy?`${head.xmin}.${head.shape}`:head.xmin;
+      let from=usableCursor(since,cursor);
+      if(from&&shapedBy&&(await client.query(`SELECT EXISTS(SELECT 1 FROM ${shapedBy.table} WHERE (${shapedBy.where}) AND age(xmin)<=age($1::xid)) AS changed`,[from])).rows[0].changed)from=null;
       if(from){
         const changed=(await client.query(`SELECT ${projection} FROM ${table} WHERE age(xmin)<=age($1::xid)\n${changedElsewhere}\n${order}`,[from])).rows;
-        rows=visible(await prepare(changed.filter(row=>!row.archivedAt),client));
+        const rows=visible(await prepare(changed.filter(row=>!row.archivedAt),client));
         const kept=new Set(rows.map(row=>row.ref));
-        removed=changed.map(row=>row.ref).filter(ref=>!kept.has(ref));
-        total=visible((await client.query(`SELECT ${SLIM} FROM ${table} WHERE archived_at IS NULL`)).rows).length;
-      }else{
-        rows=visible(await prepare((await client.query(`SELECT ${projection} FROM ${table} WHERE archived_at IS NULL ${order}`)).rows,client));
-        total=rows.length;
+        const removed=changed.map(row=>row.ref).filter(ref=>!kept.has(ref));
+        const total=visible((await client.query(`SELECT ${SLIM} FROM ${table} WHERE archived_at IS NULL`)).rows).length;
+        answer={cursor,total,full:false,removed,rows};
+      }else if(!whole){
+        const rows=visible(await prepare((await client.query(`SELECT ${projection} FROM ${table} WHERE archived_at IS NULL ${order}`)).rows,client));
+        answer={cursor,total:rows.length,full:true,removed:[],rows};
       }
       await client.query('COMMIT');
-      return {cursor,total,full:!from,removed,rows};
     }catch(error){
       await client.query('ROLLBACK').catch(()=>{});
       throw error;
     }finally{client.release();}
+    if(answer)return answer;
+    // The cursor was taken first, so a change made while the whole list is read comes with the next read.
+    const rows=visible(await whole());
+    return {cursor,total:rows.length,full:true,removed:[],rows};
   };
 }

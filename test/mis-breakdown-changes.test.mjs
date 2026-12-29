@@ -29,7 +29,7 @@ test('a cursor is used only when it is a number at or below the current one and 
   assert.equal(usableCursor('800','760'),null);
   assert.equal(usableCursor('5',String(2_000_000_000n)),null);
   assert.equal(usableCursor(String(2n**32n+1n),String(2n**32n+60n)),null);
-  // With a master revision in the cursor, a cursor of another revision is not used.
+  // With the number of shaping master records in the cursor, a cursor made with another number is not used.
   assert.equal(usableCursor('750.7','760.7'),'750');
   assert.equal(usableCursor('750.7','760.8'),null);
   assert.equal(usableCursor('750','760.8'),null);
@@ -76,30 +76,43 @@ test('the first read is the whole live list; later reads carry only what changed
   assert.equal((await read({since:'99999999999'})).full,true);
 });
 
-test('the service account read shapes rows as its list does, hides what the login may not hold, and starts again when the masters change',async t=>{
+test('the service account read shapes rows as its list does, hides what the login may not hold, and starts again when the equipment changes',async t=>{
   const {db}=await setup(t);
-  await db.exec(`CREATE TABLE data_revisions(revision_key TEXT PRIMARY KEY,revision BIGINT NOT NULL DEFAULT 1);INSERT INTO data_revisions VALUES('master-data',5);
+  await db.exec(`CREATE TABLE master_records(id BIGSERIAL PRIMARY KEY,master_name TEXT,record_data JSONB DEFAULT '{}');
+    INSERT INTO master_records(master_name) VALUES('Equipment master'),('Users & employees');
     CREATE TABLE maintenance_daily_remarks(id BIGSERIAL PRIMARY KEY,request_reference TEXT,remark TEXT);`);
-  const pool={connect:async()=>({query:(sql,args)=>db.query(sql,args),release(){}})};
-  const read=createBreakdownChangesReader({pool,projection,revisionKey:'master-data',
+  const pool={connect:async()=>({query:(sql,args)=>db.query(sql,args),release(){}}),query:(sql,args)=>db.query(sql,args)};
+  let wholeReads=0;
+  const prepare=async(rows,client)=>{const {rows:remarks}=await client.query('SELECT request_reference,remark FROM maintenance_daily_remarks');return rows.map(row=>({...row,dailyRemarks:remarks.filter(item=>item.request_reference===row.ref).map(item=>item.remark)}));};
+  const read=createBreakdownChangesReader({pool,projection,shapedBy:{table:'master_records',where:"master_name IN ('Equipment master','LMV master')"},
     followed:[{table:'production_first_trip_acceptances',reference:'request_reference'},{table:'maintenance_daily_remarks',reference:'request_reference'}],
-    prepare:async(rows,client)=>{const {rows:remarks}=await client.query('SELECT request_reference,remark FROM maintenance_daily_remarks');return rows.map(row=>({...row,dailyRemarks:remarks.filter(item=>item.request_reference===row.ref).map(item=>item.remark)}));},
-    visible:rows=>rows.filter(row=>row.ref!=='HIDDEN')});
+    prepare,visible:rows=>rows.filter(row=>row.ref!=='HIDDEN'),
+    // The list Pulse already keeps for its own screens, read outside the transaction.
+    whole:async()=>{wholeReads++;return prepare((await pool.query(`SELECT ${projection} FROM maintenance_requests WHERE archived_at IS NULL ORDER BY created_at DESC`)).rows,pool);}});
   for(const ref of ['BD1','BD2','HIDDEN'])await db.query('INSERT INTO maintenance_requests(reference) VALUES($1)',[ref]);
   const first=await read();
-  assert.equal(first.full,true);assert.equal(first.total,2);assert.match(first.cursor,/^\d+\.5$/);
+  assert.equal(first.full,true);assert.equal(first.total,2);assert.match(first.cursor,/^\d+\.1$/);assert.equal(wholeReads,1);
   let copy=apply(new Map(),first);
 
   await db.query("INSERT INTO maintenance_daily_remarks(request_reference,remark) VALUES('BD2','Waiting for spares')");
   await db.query("UPDATE maintenance_requests SET status='Closed' WHERE reference='HIDDEN'");
+  // A user record changes all day; it does not shape a breakdown and must not cost a whole read.
+  await db.query("UPDATE master_records SET record_data='{\"login\":\"a\"}' WHERE master_name='Users & employees'");
   const second=await read({since:first.cursor});
-  assert.equal(second.full,false);
+  assert.equal(second.full,false);assert.equal(wholeReads,1);
   assert.deepEqual(second.rows.map(row=>row.ref),['BD2']);
   assert.deepEqual(second.rows[0].dailyRemarks,['Waiting for spares']);
   assert.deepEqual(second.removed,['HIDDEN']);
   copy=apply(copy,second);assert.equal(copy.size,second.total);
 
-  await db.query("UPDATE data_revisions SET revision=6 WHERE revision_key='master-data'");
+  // An equipment record changed (a door number): every row may read differently, so the whole list.
+  await db.query("UPDATE master_records SET record_data='{\"doorNo\":\"V1\"}' WHERE master_name='Equipment master'");
   const third=await read({since:second.cursor});
-  assert.equal(third.full,true);assert.match(third.cursor,/\.6$/);
+  assert.equal(third.full,true);assert.equal(wholeReads,2);
+  // One more or one fewer equipment record: the whole list too.
+  await db.query("INSERT INTO master_records(master_name) VALUES('LMV master')");
+  const fourth=await read({since:third.cursor});
+  assert.equal(fourth.full,true);assert.match(fourth.cursor,/\.2$/);
+  const fifth=await read({since:fourth.cursor});
+  assert.equal(fifth.full,false);assert.deepEqual(fifth.rows,[]);
 });
