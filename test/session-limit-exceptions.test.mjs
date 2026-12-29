@@ -16,7 +16,7 @@ let current;
 const live=async(_store,tokens)=>Promise.all(tokens.map(async token=>(await current(`SELECT 1 FROM auth_sessions s JOIN user_current_sessions c ON c.session_id=s.session_public_id WHERE s.token=$1`,[token])).rows.length===1));
 
 test('the setting reads login=count, at most 10, one entry per login',()=>{
- assert.deepEqual(parseSessionLimitExceptions(),[{login:'mohitchadda',allowed:3},{login:'manishchadda',allowed:3},{login:'rahulchadda',allowed:3},{login:'anoop',allowed:3}]);
+ assert.deepEqual(parseSessionLimitExceptions().slice(0,4),[{login:'mohitchadda',allowed:3},{login:'manishchadda',allowed:3},{login:'rahulchadda',allowed:3},{login:'anoop',allowed:3}]);
  assert.deepEqual(parseSessionLimitExceptions(' MohitChadda=3, anoop=2;bad nobody=0 many=50'),[{login:'mohitchadda',allowed:3},{login:'anoop',allowed:2},{login:'nobody',allowed:1},{login:'many',allowed:10}]);
  assert.deepEqual(parseSessionLimitExceptions(''),[]);
 });
@@ -68,5 +68,21 @@ test('a server already running the one-per-application table upgrades without si
   assert.ok(await store.get(token),'the sign-in from before the release still works');
   const more=await signIns(store,'mohitchadda',2);
   assert.deepEqual(await live(store,[token,...more]),[true,true,true]);
+ }finally{await db.close();}
+});
+
+// Owner, 29 Dec 2026: "Give all site hr and his senior team to login 3 users at a time": the 7 Site HRs and the 2 Regional HRs.
+const HR_THREE=['adapalakshmanarao','deepaknoriya','ankittiwari','yogeshlaxmansorte','manoharsheshraodeoke','amitsinghraghuwanshi','dhananjayjaiswal','viratsingh','vinodpinjarkar'];
+test('each Site HR and Regional HR keeps the newest 3 sign-ins in every application; others keep one',async()=>{
+ assert.deepEqual(parseSessionLimitExceptions().slice(4),HR_THREE.map(login=>({login,allowed:3})));
+ const {db,pool}=await open();
+ try{
+  await initializeSingleLogin(pool);
+  current=(sql,values)=>db.query(sql,values);
+  const store=createSessionStore(pool);
+  for(const login of HR_THREE)for(const permissions of [{application:'HR'},{}]){
+   assert.deepEqual(await live(store,await signIns(store,login.toUpperCase(),4,permissions)),[false,true,true,true],`${login} ${permissions.application||'Fleet'}`);
+  }
+  assert.deepEqual(await live(store,await signIns(store,'siteuser',2,{application:'HR'})),[false,true]);
  }finally{await db.close();}
 });
