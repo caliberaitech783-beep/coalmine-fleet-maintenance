@@ -129,8 +129,8 @@ test('the window has one sign-in for every tab and no Sign out all button',()=>{
  assert.doesNotMatch(page,/one-signout|Sign out all|one-waiting|Open without Pulse/);
  assert.match(page,/<p class="one-hint" role="status" hidden>Sign in once here\./);
  assert.match(script,/const shown = signedIn \? key : 'pulse';/,'signed out, every tab shows the one sign-in');
- assert.match(script,/\} else if \(!token\) \{\n      \/\/ Signed out in the Pulse tab\.\n      await leave\(\);/);
- assert.match(script,/if \(await ended\(token\)\) await leave\(\);/);
+ assert.match(script,/\} else if \(!token\) \{\n      \/\/ Signed out in the Pulse tab\.\n      await leave\(liveToken\);/);
+ assert.match(script,/if \(await ended\(token\)\) await leave\(token\);/);
  assert.match(script,/if \(!response\.ok\) return false;\n      return \(await response\.json\(\)\)\.signedIn === false;\n    \} catch \{ return false; \}/,'only a clear no signs out; a failed answer changes nothing');
  assert.equal(frameUrl(appByKey('hr')),'https://hrpulse.cmll.in/?hrSso=start','HR Pulse opens with the Pulse sign-in, also after a sign-out');
  assert.equal(frameUrl(appByKey('mis')),'https://pulse-ll.cmll.in/');

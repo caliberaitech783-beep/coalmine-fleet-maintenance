@@ -17,11 +17,14 @@ export function createSessionStore(pool, {
         const application = session.permissions?.application || 'BDMS';
         await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`login:${application}:${login}`]);
         let token = session.token;
+        // Reuse only with at least a day left (half the lifetime for a one-day policy).
+        // Rotate on verified login instead of extending an existing bearer credential.
         if (login && details.deviceId) {
           const {rows} = await client.query(`SELECT s.token FROM auth_sessions s
             JOIN user_current_sessions c ON c.session_id=s.session_public_id
             WHERE c.login=$1 AND c.application=$2 AND s.device_id=$3
               AND s.created_at>NOW()-make_interval(days=>$4::int)
+                  + LEAST(interval '24 hours', make_interval(days=>$4::int)/2)
               AND s.role=$5 AND s.user_type=$6 AND s.assigned_role=$7 AND s.permissions=$8::jsonb`,
             [login, application, details.deviceId, boundedMaxAgeDays, session.role,
               session.userType || '', session.assignedRole || '', JSON.stringify(session.permissions || {})]);

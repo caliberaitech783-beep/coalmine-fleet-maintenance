@@ -42,7 +42,12 @@ function start() {
 
   const readSaved = () => { try { return localStorage.getItem(STORAGE_KEY) || ''; } catch { return ''; } };
   const save = key => { try { localStorage.setItem(STORAGE_KEY, key); } catch { /* private window */ } };
-  const pulseToken = () => pulseTokenFrom([window.localStorage, window.sessionStorage]);
+  // An unavailable store is not evidence that the user pressed Sign out.
+  const pulseToken = () => {
+    try {
+      return pulseTokenFrom([window.localStorage, window.sessionStorage], { strict: true });
+    } catch { return null; }
+  };
 
   for (const [index, app] of APPS.entries()) {
     const tab = document.createElement('button');
@@ -153,15 +158,21 @@ function start() {
   // Sign out anywhere = sign out everywhere: the MIS and HR Pulse tabs sign out of themselves, Pulse
   // ends the sign-ins it opened, Diesel and HR ride on the Pulse sign-in. Then the window starts again
   // at the one sign-in. Other computers are not signed out.
-  async function leave() {
-    if (leaving) return;
+  async function leave(token) {
+    const currentToken = pulseToken();
+    // A response for a previous sign-in cannot end the new one.
+    if (leaving || token !== liveToken || (currentToken && currentToken !== token)) return;
     leaving = true;
     for (const { key, origin } of signOutTargets()) {
       try { frames.get(key)?.contentWindow?.postMessage({ type: SIGN_OUT_MESSAGE }, origin); } catch { /* tab not open */ }
     }
-    const token = pulseToken() || liveToken;
     if (token) await fetch('/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }).catch(() => null);
-    for (const store of [window.localStorage, window.sessionStorage]) { try { store.removeItem(PULSE_SESSION_KEY); } catch { /* ignore */ } }
+    for (const name of ['localStorage', 'sessionStorage']) {
+      try {
+        const store = window[name];
+        if (pulseTokenFrom([store]) === token) store.removeItem(PULSE_SESSION_KEY);
+      } catch { /* unavailable storage */ }
+    }
     // Gives MIS and HR Pulse a moment to finish signing out before every tab reloads.
     setTimeout(() => window.location.reload(), 1500);
   }
@@ -178,16 +189,22 @@ function start() {
         show(current);
         startPreload();
       }
+    } else if (token === null) {
+      // Keep checking for server revocation while storage is inaccessible.
+      if (Date.now() - lastCheck >= 5000) {
+        lastCheck = Date.now();
+        if (await ended(liveToken)) await leave(liveToken);
+      }
     } else if (!token) {
       // Signed out in the Pulse tab.
-      await leave();
+      await leave(liveToken);
     } else if (token !== liveToken) {
       // The same window signed in again (another role): carry on with the new sign-in.
       if (await accepted(token)) { liveToken = token; lastCheck = Date.now(); }
     } else if (document.visibilityState === 'visible' && Date.now() - lastCheck >= 5000) {
       // Signed out in the MIS, HR Pulse or Diesel tab, on the server, or the sign-in ran out.
       lastCheck = Date.now();
-      if (await ended(token)) await leave();
+      if (await ended(token)) await leave(token);
     }
     if (!leaving) setTimeout(watch, 1000);
   }

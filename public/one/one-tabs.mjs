@@ -44,12 +44,12 @@ export function keyFromShortcut(event, currentKey, apps = APPS) {
 // One sign-in (Phase 2): Pulse keeps its sign-in as nerveCenterSession, in localStorage with
 // "Remember me" and in sessionStorage without; Caliber One shares both with the Pulse tab.
 export const PULSE_SESSION_KEY = 'nerveCenterSession';
-export function pulseTokenFrom(stores) {
+export function pulseTokenFrom(stores, { strict = false } = {}) {
   for (const store of stores) {
     try {
       const token = JSON.parse(store?.getItem(PULSE_SESSION_KEY) || 'null')?.token;
       if (typeof token === 'string' && token) return token;
-    } catch { /* unreadable storage or old value */ }
+    } catch (error) { if (strict) throw error; }
   }
   return '';
 }
