@@ -876,7 +876,7 @@ function Login({ onLogin, theme, toggleTheme }) {
       const response = await fetch("/api/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password, portal:accountsPortal?'accounts':'operations', selectedRole:selectedLoginRole }),
+        body: JSON.stringify({ username, password, ...(dieselPortal?{dieselReauth:true}:{}), portal:accountsPortal?'accounts':'operations', selectedRole:selectedLoginRole }),
       });
       const data = await readApiJson(response, "Could not sign in.");
       if(data.requiresRoleSelection){setLoginRoles(data.roles||[]);setSelectedLoginRole('');return;}

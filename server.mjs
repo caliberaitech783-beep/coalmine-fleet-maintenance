@@ -2759,6 +2759,7 @@ app.post('/api/login',async(req,res,next)=>{
       return res.json({requiresPasswordChange:true,changeToken,name:employee.employee});
     }
     const token=await authSessionStore.createForVerifiedDevice({token:randomUUID(),role:profile.sessionRole,name:employee.employee,login,userType:profile.userType,assignedRole:profile.assignedRole,permissions:profile.permissions},sessionActivityDetails(req));
+    if(req.body.dieselReauth===true)await dieselSharedSignIn.passwordVerified(token);
     req.auditSessionToken=token;
     res.json(loginPayload({token,profile,employee,login}));
   }catch(error){next(error)}

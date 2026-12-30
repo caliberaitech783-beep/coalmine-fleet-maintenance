@@ -19,6 +19,11 @@ test('Diesel selected on the launcher or on a shared login link takes priority o
 });
 
 test('Diesel shows access errors and a successful retry opens its verified callback', async () => {
+  const locked = await completeDieselHandoff(search,'still-active',undefined,async()=>Response.json({code:'DIESEL_REAUTH_REQUIRED'},{status:428}));
+  const next=new URL(locked.destination,'https://pulse.cmll.in');
+  assert.equal(next.searchParams.get('login'),'1');
+  assert.equal(next.searchParams.get('state'),state);
+  assert.equal(next.searchParams.get('code_challenge'),challenge);
   const hold = () => Promise.resolve(Response.json({error:'Access denied.'}, {status:403}));
   const pending = await completeDieselHandoff(search, 'test-session', undefined, hold);
   assert.deepEqual(pending, {message:'Access denied.'});

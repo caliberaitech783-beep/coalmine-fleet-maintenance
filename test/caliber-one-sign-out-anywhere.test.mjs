@@ -115,6 +115,9 @@ test('Diesel signs Pulse out only when the person pressed Sign out there',async(
   const refused=await grant();
   assert.equal((await revoke({grant:refused.value})).status,204);
   assert.deepEqual(signedOut,[],'a grant Diesel drops for lack of access leaves the Pulse sign-in alone');
+  const idle=await grant();
+  assert.equal((await revoke({grant:idle.value,automatic:true,signOut:true})).status,204);
+  assert.deepEqual(signedOut,[],'automatic Diesel lock must not end Pulse or MIS');
   const pressed=await grant();
   assert.equal((await revoke({grant:pressed.value,signOut:true})).status,204);
   assert.deepEqual(signedOut,[pressed.session]);
