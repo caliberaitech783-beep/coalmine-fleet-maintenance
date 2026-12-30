@@ -1718,7 +1718,7 @@ app.post('/api/integrations/hr/open-leave',requireSession,async(req,res,next)=>{
     res.set('Cache-Control','no-store').json({grant,profile});
   }catch(error){next(error)}
 });
-registerApprovalSettings(app,{pool,ready:deletionApproval.ready,requireSuper,requireTrueSuperAdmin});
+registerApprovalSettings(app,{pool,ready:deletionApproval.ready,requireSuper,requireAdministrator});
 // Pulse and Pulse-II stage changes through the same Telegram approval service.
 const equipmentMasterChangeService=createEquipmentMasterChanges({pool,
  normalize:record=>normalizeOperationalSiteFields(equipmentMasterWithDoor(record)),

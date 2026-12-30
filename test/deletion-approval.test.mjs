@@ -31,7 +31,7 @@ async function fixture(t,{configured=true,deleteOther=false,failDelete=false}={}
   },release};}
   const rawPool={connect,query:async(...args)=>{const client=await connect();try{return await client.query(...args);}finally{client.release();}}};
   const pool=protectDeletionPool(rawPool),app=express();app.use(express.json());
-  const requireSession=(req,res,next)=>{if(!/^Bearer (owner|other)$/.test(req.get('Authorization') || ''))return res.status(401).json({error:'Sign in'});req.session={login:req.get('Authorization'),role:'super'};next();};
+  const requireSession=(req,res,next)=>{if(!/^Bearer (owner|admin|other)$/.test(req.get('Authorization') || ''))return res.status(401).json({error:'Sign in'});req.session={login:req.get('Authorization'),role:'super'};next();};
   let sent=0,executed=0;
   const messages=[];
   const telegram=deletionTelegram(async msg=>{sent++;messages.push(msg);});
@@ -39,7 +39,7 @@ async function fixture(t,{configured=true,deleteOther=false,failDelete=false}={}
     resolveSelection:(req,route,client)=>resolveDeletionSelection(req,route,client,{housekeeping:housekeepingCategory,cutoff:()=>({cutoff:new Date('2026-10-01T00:00:00Z')})}),
     telegram});
   await service.ready();
-  registerApprovalSettings(app,{pool,ready:service.ready,requireSuper:requireSession,requireTrueSuperAdmin:(req,res,next)=>req.session.login==='Bearer owner'?next():res.sendStatus(403)});
+  registerApprovalSettings(app,{pool,ready:service.ready,requireSuper:requireSession,requireAdministrator:(req,res,next)=>['Bearer owner','Bearer admin'].includes(req.session.login)?next():res.sendStatus(403)});
   if(configured)await db.query(`INSERT INTO deletion_approver_settings VALUES (1,gen_random_uuid(),$1::jsonb)`,[JSON.stringify(['1','2','3'].map(id=>({id,login:'user'+id})))]);
   app.delete('/api/requests/:reference',requireSession,async(req,res,next)=>{
     const client=await pool.connect();try{
@@ -181,11 +181,14 @@ test('SQL fence blocks destructive SQL outside an approved execution, while logo
   assert.doesNotThrow(()=>assertDeletionSql('DELETE FROM auth_sessions WHERE token=$1'));
 });
 
-test('only Super Admin can set three distinct linked approvers, replacing them cancels existing grants',async t=>{
+test('Admin and Super Admin can set three distinct linked approvers, replacing them cancels existing grants',async t=>{
   const f=await fixture(t);
   const url='/api/admin/deletion-approvers';
   const save=(ids,token='owner')=>f.call(url,{method:'PUT',body:{ids},token});
+  assert.equal((await f.call(url,{method:'GET',token:'other'})).status,403);
   assert.equal((await save(['1','2','3'],'other')).status,403);
+  assert.equal((await f.call(url,{method:'GET',token:'admin'})).status,200);
+  assert.equal((await save(['1','2','3'],'admin')).status,200);
   assert.equal((await save(['1','2','2'])).status,400);
   assert.equal((await save(['1','2'])).status,400);
   assert.equal((await save(['1','2','99'])).status,400);

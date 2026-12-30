@@ -46,14 +46,14 @@ async function settings(db,lock=false){
   return {users,selected,revision:saved?.revision,ready:distinct(selected)};
 }
 
-export function registerApprovalSettings(app,{pool,ready,requireSuper,requireTrueSuperAdmin}){
+export function registerApprovalSettings(app,{pool,ready,requireSuper,requireAdministrator}){
   const route='/api/admin/deletion-approvers';
-  app.get(route,requireSuper,requireTrueSuperAdmin,async(req,res)=>{
+  app.get(route,requireSuper,requireAdministrator,async(req,res)=>{
     await ready();
     const {users,selected,ready:configured}=await settings(pool);
     res.set('Cache-Control','no-store').json({users:users.map(({id,name,login})=>({id,name,login})),selected:selected.map(u=>u?.id||''),configured});
   });
-  app.put(route,requireSuper,requireTrueSuperAdmin,async(req,res)=>{
+  app.put(route,requireSuper,requireAdministrator,async(req,res)=>{
     await ready();
     const ids=req.body?.ids;
     const users=await eligible(pool);

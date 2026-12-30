@@ -38,8 +38,9 @@ test('the separate header Backup menu is gone',()=>{
   assert.doesNotMatch(topbar,/\.backup-dropdown/);
 });
 
-test('OTP settings is a separate Super Admin control with a guarded page',()=>{
-  assert.match(main,/permissions.adminLevel === "Super Admin" && <div [^\n]+selectDropdownPage\("OTP settings"/);
-  assert.match(main,/name==="OTP settings"\)return isAdministrator&&adminPermissions.adminLevel==="Super Admin"/);
+test('Admins and Super Admins can open OTP settings while Admin locks stays restricted',()=>{
+  assert.match(main,/canViewAdmin && <div [^\n]+selectDropdownPage\("OTP settings"/);
+  assert.match(main,/name==="OTP settings"\)return isAdministrator;/);
+  assert.match(main,/name==="Admin locks"\)return isAdministrator&&adminPermissions.adminLevel==="Super Admin"/);
   assert.match(main,/renderedActive === "OTP settings" \? \(\s*<OtpSettings session=\{session\}/);
 });

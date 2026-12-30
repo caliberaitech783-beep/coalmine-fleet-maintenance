@@ -47,7 +47,7 @@ function ApprovalDialog({preview,request,initialReason,onComplete,signal}) {
     <div className="deletion-approval-items"><table><thead><tr><th>Location</th><th>Record ID</th><th>Name / reference</th></tr></thead><tbody>{preview.items.map((item,index)=><tr key={`${item.table}:${item.id}:${index}`}><td>{item.table}</td><td>{item.id}</td><td>{item.label || '—'}</td></tr>)}</tbody></table></div>
     <p><strong>Impact:</strong> {preview.impact}</p><p><strong>Recovery:</strong> {preview.recovery}</p>
     <p>Private Telegram approvers: <strong>{preview.approvers?.join(', ') || 'Not configured'}</strong>. Any one code approves this selection once within 10 minutes.</p>
-    {!preview.deliveryConfigured&&<p role="alert" className="deletion-approval-error">Deletion is blocked until a Super Admin selects three users with distinct private Telegram chats in Admin → OTP settings.</p>}
+    {!preview.deliveryConfigured&&<p role="alert" className="deletion-approval-error">Deletion is blocked until an Admin or Super Admin selects three users with distinct private Telegram chats in Admin → OTP settings.</p>}
     <form onSubmit={act}>
       <label>Reason for deletion<textarea required maxLength={500} value={reason} disabled={busy||sent} onChange={event=>setReason(event.target.value)}/></label>
       {!sent?<label>Type “{expected}” to confirm this exact selection<input required autoComplete="off" value={confirmation} disabled={busy} onChange={event=>setConfirmation(event.target.value)}/></label>:
