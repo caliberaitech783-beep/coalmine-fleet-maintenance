@@ -138,7 +138,9 @@ export function installCaliberOneSignIn(app,{pool,requireSession,identity,misRed
    const kind=query.login==='mis'&&query.misManual!=='1'&&valid(query.misState)&&valid(query.misChallenge)?'MIS'
     :query.hrSignIn==='1'&&valid(query.state)&&valid(query.code_challenge)?'HR'
     :query.dieselSignIn==='1'&&valid(query.state)&&valid(query.code_challenge)&&dieselRedirect?'Diesel':'';
-   if(!kind)return next();
+   // A locked Diesel tab must reach the password form even if another tab
+   // replaced the shared sign-in cookie while the redirect was in flight.
+   if(!kind||(kind==='Diesel'&&query.login==='1'))return next();
    const signedIn=await cookieSignIn(req);
    if(!signedIn)return next();
    let target;
