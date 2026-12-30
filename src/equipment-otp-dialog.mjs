@@ -1,5 +1,5 @@
-// Equipment master changes (add, edit, delete, import) are approved by one shared OTP sent to the
-// authorised mobiles. The same file is used by Pulse and Pulse-II; both servers expose
+// Equipment master changes (add, edit, delete, import) are approved by individual Telegram codes sent to the
+// authorised users. The same file is used by Pulse and Pulse-II; both servers expose
 // POST /api/equipment-master/changes and POST /api/equipment-master/changes/:id/verify.
 export const validEquipmentOtp = code => /^\d{6}$/.test(String(code || '').trim());
 
@@ -50,7 +50,7 @@ export async function approveEquipmentChanges({token, changes}) {
       const left = Math.max(0, Math.round((Date.parse(pending.expiresAt) - Date.now()) / 1000));
       const clock = left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left` : 'expired, resend the OTP';
       const to = (pending.sentTo || []).join(', ');
-      status.textContent = `One OTP was sent to ${to || 'the authorised mobiles'} for ${equipmentChangeText(pending.summary)}. Enter the code from any approver (${clock}).`;
+      status.textContent = `Private Telegram codes sent to ${to || 'the authorised members'} for ${equipmentChangeText(pending.summary)}. Enter the code from any approver (${clock}).`;
       if (pending.failures?.length) status.textContent += ` Not delivered: ${pending.failures.length}.`;
     };
     const setBusy = value => { busy = value; for (const button of [verify, resend]) button.disabled = value; };

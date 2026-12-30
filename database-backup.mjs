@@ -236,7 +236,7 @@ export async function* readBackupRecords(input){
   }
 }
 
-export async function restoreDatabase({client,input,log=()=>{},records=null,preserveTables=['deletion_approvals']}){
+export async function restoreDatabase({client,input,log=()=>{},records=null,preserveTables=['deletion_approvals','deletion_approver_settings']}){
   const source=records||readBackupRecords(input);
   const targetColumns=new Map();
   const restored={};

@@ -1,6 +1,6 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createHash, randomUUID} from 'node:crypto';
-import {createDeletionWhatsApp, DELETION_PHONE_MASKED} from './deletion-sms.mjs';
+import {deletionTelegram} from './telegram-approvals.mjs';
 
 const context = new AsyncLocalStorage();
 const digest = value => createHash('sha256').update(typeof value === 'string' ? value : canonical(value)).digest('hex');
@@ -19,6 +19,10 @@ export const DELETION_SCHEMA = `CREATE TABLE IF NOT EXISTS deletion_approvals (
  expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW()+INTERVAL '10 minutes', reason TEXT NOT NULL DEFAULT '',
  sent_at TIMESTAMPTZ, verified_at TIMESTAMPTZ, used_at TIMESTAMPTZ, outcome TEXT NOT NULL DEFAULT ''
 ); ALTER TABLE deletion_approvals ADD COLUMN IF NOT EXISTS otp_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE deletion_approvals ADD COLUMN IF NOT EXISTS approved_by TEXT;
+CREATE TABLE IF NOT EXISTS deletion_approver_settings (
+ id INTEGER PRIMARY KEY CHECK(id=1), revision UUID NOT NULL, members JSONB NOT NULL
+);
 CREATE INDEX IF NOT EXISTS deletion_approvals_session_created ON deletion_approvals(session_hash,created_at);`;
 
 // Authentication token expiry/revocation is deliberately independent of deletion approval.
@@ -47,10 +51,10 @@ export function assertDeletionSql(sql) {
   const state = context.getStore();
   for (const table of destructiveTables(sql)) {
     if (SECURITY_TABLES.has(table) || table === 'app_metadata') continue;
-    if (!state?.client || !state.tables.has(table)) fail(403,`Deletion of ${table} is blocked until its exact selection receives WhatsApp OTP approval.`);
+    if (!state?.client || !state.tables.has(table)) fail(403,`Deletion of ${table} is blocked until its exact selection receives Telegram OTP approval.`);
   }
   if (/\bDROP\s+(?:TABLE|SCHEMA|DATABASE)\b/i.test(String(sql))) fail(403,'Dropping application data is blocked.');
-  if (clearsRequestMedia(sql) && (!state?.client || !state.tables.has('maintenance_requests'))) fail(403,'Removing request media requires WhatsApp OTP approval.');
+  if (clearsRequestMedia(sql) && (!state?.client || !state.tables.has('maintenance_requests'))) fail(403,'Removing request media requires Telegram OTP approval.');
 }
 const clearsRequestMedia=sql=>/^\s*UPDATE\s+maintenance_requests\s+SET\s+complaint_audio\s*=\s*''/i.test(String(sql));
 
@@ -250,7 +254,7 @@ export async function resolveDeletionSelection(req, route, client, {
     add('master_records',"master_name=ANY($1::text[])",[['Equipment master','Vehicle transfers']]);
   }else if(route==='/api/backups/import/restore'){
     if(!restoreTables)fail(403,'Inspect the restore archive before approval.');
-    for(const table of await restoreTables(req,client))if(!['deletion_approvals','backup_runs','full_backup_runs'].includes(table))add(table);
+    for(const table of await restoreTables(req,client))if(!['deletion_approvals','deletion_approver_settings','backup_runs','full_backup_runs'].includes(table))add(table);
   }else fail(403,'This deletion has no exact preview adapter and is blocked.');
   return {queries,extraItems,executionTime,impact:route.includes('restore')?'Restore replaces the listed current records with the inspected backup. Approval history and live backup registries are retained. A pre-restore safety backup will be created as part of this approved operation.':undefined};
 }
@@ -261,7 +265,7 @@ function requestHash(req) {
 function sessionHash(req) {return digest(req.get('Authorization') || '');}
 
 export function installDeletionApproval(app, {pool, rawPool, requireSession, resolveSelection,
- sms = createDeletionWhatsApp(), now = () => Date.now(), skipApproval = ()=>false} = {}) {
+ telegram = deletionTelegram(), now = () => Date.now(), skipApproval = ()=>false} = {}) {
   // Called during startup after the normal schema exists; never lazily run DDL on restore.
   let initialized;
   const ready = () => initialized ||= rawPool.query(DELETION_SCHEMA).catch(error=>{initialized=null;throw error;});
@@ -282,24 +286,24 @@ export function installDeletionApproval(app, {pool, rawPool, requireSession, res
     const client=await rawPool.connect();
     try {
       await client.query('BEGIN');
-      // Serialize sends for the owner's phone and supersede prior approvals.
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('deletion-sms-owner'))");
+      // Serialize sends for the approvers and supersede prior approvals.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('deletion-telegram'))");
       const row=await load(req,client,true);
       if (row.status !== 'preview') fail(409,'An OTP was already requested. Review again to request another.');
       const {rows:[limits]}=await client.query(`SELECT COUNT(*) FILTER (WHERE session_hash=$1)::int AS own,COUNT(*)::int AS total FROM deletion_approvals WHERE sent_at>NOW()-INTERVAL '1 hour'`,[sessionHash(req)]);
       if (limits.own>=5 || limits.total>=20) fail(429,'Too many deletion OTP requests. Try again later.');
       const {rows:recent}=await client.query("SELECT id FROM deletion_approvals WHERE sent_at>NOW()-INTERVAL '60 seconds' LIMIT 1");
       if (recent.length) fail(429,'Wait 60 seconds before requesting another deletion OTP.');
-      await client.query("UPDATE deletion_approvals SET status='superseded' WHERE status IN ('sent','verified')");
+      await client.query("UPDATE deletion_approvals SET status='superseded' WHERE status IN ('sending','sent','verified')");
       // Commit the attempt before the external call, including failures/timeouts in limits.
-      await client.query("UPDATE deletion_approvals SET status='sending',sent_at=NOW(),reason=$2,outcome='WhatsApp OTP requested' WHERE id=$1",[row.id,String(req.body.reason).trim().slice(0,500)]);
+      await client.query("UPDATE deletion_approvals SET status='sending',sent_at=NOW(),reason=$2,outcome='Telegram OTP requested' WHERE id=$1",[row.id,String(req.body.reason).trim().slice(0,500)]);
       await client.query('COMMIT');
       let delivery;
-      try {delivery=await sms.send();}
+      try {delivery=await telegram.send(client,row,req.session.login,String(req.body.reason).trim().slice(0,500));}
       catch(error) {await client.query("UPDATE deletion_approvals SET status='failed' WHERE id=$1",[row.id]);throw error;}
-      if(!/^fast2sms-whatsapp:wamid\.[a-zA-Z0-9._~+/=-]{1,500}$/.test(String(delivery?.id || '')) || !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(String(delivery?.otpHash || ''))){await client.query("UPDATE deletion_approvals SET status='failed' WHERE id=$1",[row.id]);fail(503,'The WhatsApp provider returned no approval-bound verification. Deletion remains blocked.');}
-      await client.query("UPDATE deletion_approvals SET status='sent',provider_sid=$2,otp_hash=$3,expires_at=NOW()+INTERVAL '10 minutes' WHERE id=$1 AND status='sending'",[row.id,delivery.id,delivery.otpHash]);
-      res.json({phone:DELETION_PHONE_MASKED,channel:'WhatsApp',message:'Enter the WhatsApp code to authorize only the listed items.'});
+      const result=await client.query("UPDATE deletion_approvals SET status='sent',provider_sid=$2,otp_hash=$3,expires_at=NOW()+INTERVAL '10 minutes' WHERE id=$1 AND status='sending'",[row.id,'telegram:'+row.id,delivery]);
+      if(!result.rowCount)fail(409,'Approval superseded. Review the deletion again.');
+      res.json({channel:'Telegram',message:'Enter one Telegram code to authorize only the listed items.'});
     } catch(error) {await client.query('ROLLBACK').catch(()=>{});throw error;} finally {client.release();}
   }));
   app.post('/api/deletion-approvals/:id/verify',requireSession,endpoint(async(req,res)=>{
@@ -309,12 +313,12 @@ export function installDeletionApproval(app, {pool, rawPool, requireSession, res
       if (row.status !== 'sent' || row.attempts>=5) fail(409,'This approval cannot accept another OTP. Review the deletion again.');
       const attempts=Number(row.attempts)+1;
       await client.query('UPDATE deletion_approvals SET attempts=$2 WHERE id=$1',[row.id,attempts]);
-      let valid=false;
-      try {valid=await sms.check(row.provider_sid,String(req.body?.otp || ''),row.otp_hash);}
+      let valid='';
+      try {valid=await telegram.check(client,row,String(req.body?.otp || ''));}
       catch(error) {await client.query('COMMIT');throw error;}
-      await client.query("UPDATE deletion_approvals SET status=$2,verified_at=CASE WHEN $2='verified' THEN NOW() ELSE NULL END WHERE id=$1",[row.id,valid?'verified':attempts>=5?'failed':'sent']);
+      await client.query("UPDATE deletion_approvals SET status=$2,approved_by=$3,otp_hash=CASE WHEN $2='verified' THEN '' ELSE otp_hash END,verified_at=CASE WHEN $2='verified' THEN NOW() ELSE NULL END WHERE id=$1",[row.id,valid?'verified':attempts>=5?'failed':'sent',valid||null]);
       await client.query('COMMIT');
-      if (!valid) fail(400,'Incorrect or expired WhatsApp code. No deletion was authorized.');
+      if (!valid) fail(400,'Incorrect or expired Telegram code. No deletion was authorized.');
       res.json({approved:true});
     } catch(error) {await client.query('ROLLBACK').catch(()=>{});throw error;} finally {client.release();}
   }));
@@ -346,21 +350,21 @@ export function installDeletionApproval(app, {pool, rawPool, requireSession, res
         if (items.length>10000) fail(413,'This selection exceeds 10,000 records. Select a smaller batch for an exact deletion preview.');
         const preview={title:'Approval required: Delete items',operation:`${req.method} ${req.path}`,items,
           impact:selection.impact || 'The listed records and their linked data may be permanently removed.',
-          recovery:selection.recovery || 'No recovery is guaranteed. Verify an existing backup before approving.',phone:DELETION_PHONE_MASKED,
-          channel:'WhatsApp',deliveryConfigured:await sms.configured()};
+          recovery:selection.recovery || 'No recovery is guaranteed. Verify an existing backup before approving.',
+          channel:'Telegram',...await telegram.preview(client)};
         const id=randomUUID();
         await client.query(`INSERT INTO deletion_approvals(id,session_hash,request_hash,operation,snapshot_hash,preview) VALUES($1,$2,$3,$4,$5,$6::jsonb)`,[id,sessionHash(req),fingerprint,preview.operation,snapshotHash,JSON.stringify(preview)]);
         await client.query('COMMIT'); client.release(); client=null;
         // The durable preview is its audit record. Do not change audit tables
         // after a restore/cleanup snapshot merely to record the blocked attempt.
         req.audit=false;
-        return res.status(428).json({error:'Deletion requires your explicit approval and WhatsApp OTP.',deletionApproval:{id,...preview}});
+        return res.status(428).json({error:'Deletion requires your explicit approval and Telegram OTP.',deletionApproval:{id,...preview}});
       }
       if (!/^[0-9a-f-]{36}$/i.test(approvalId)) fail(400,'Invalid deletion approval.');
       const {rows:[approval]}=await client.query('SELECT * FROM deletion_approvals WHERE id=$1 AND session_hash=$2 FOR UPDATE',[approvalId,sessionHash(req)]);
       if (!approval || approval.status!=='verified' || Date.parse(approval.expires_at)<=now()
-        || !/^fast2sms-whatsapp:wamid\.[a-zA-Z0-9._~+/=-]{1,500}$/.test(approval.provider_sid)
-        || !/^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(approval.otp_hash || '')) fail(403,'A valid, unused Fast2SMS WhatsApp approval is required.');
+        || approval.provider_sid!=='telegram:'+approval.id || !approval.approved_by || !await telegram.current(client,approval))
+        fail(403,'A valid, unused Telegram approval from a current approver is required.');
       if (approval.request_hash!==fingerprint || approval.snapshot_hash!==snapshotHash) fail(409,'The request or affected records changed. Review again and obtain a new OTP.');
       await client.query("UPDATE deletion_approvals SET status='used',used_at=NOW(),outcome='Executing approved deletion' WHERE id=$1",[approvalId]);
       const activeClient=client; client=null;
@@ -381,7 +385,7 @@ export function installDeletionApproval(app, {pool, rawPool, requireSession, res
             for(const action of state.onCommit)await action();
           }
           if(res.statusCode<400&&!state.rollback)req.audit={...(req.audit||{}),reason:req.audit?.reason||approval.reason,
-            changedFields:[...(req.audit?.changedFields||[]),{field:'WhatsApp deletion approval',before:'',after:approvalId}]};
+            changedFields:[...(req.audit?.changedFields||[]),{field:'Telegram deletion approval',before:'',after:approvalId},{field:'Approver login',before:'',after:approval.approved_by}]};
           // Finish listeners and async work spawned by the handler must use a
           // fresh pool lease, never inherit a committed/released client or grant.
           state.client=null;state.tables.clear();state.revisions.clear();

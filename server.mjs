@@ -8,7 +8,7 @@ import {createHourlyTelegramDelivery} from './hourly-breakdown-delivery.mjs';
 import {createSiteFleetTelegramDelivery,siteFleetPlans} from './telegram-site-fleet-delivery.mjs';
 import {crmReportsPossiblyDue,hierarchyReportsPossiblyDue} from './scheduled-report-due.mjs';
 import {protectDeletionPool,installDeletionApproval,resolveDeletionSelection,deletionApproved,approvedDeletionTime,afterDeletionCommit,afterDeletionRollback,resetProductionFirstTripAcceptance} from './deletion-approval.mjs';
-import {createDeletionWhatsApp} from './deletion-sms.mjs';
+import {registerApprovalSettings} from './telegram-approvals.mjs';
 import {seedLmvDemoRecords} from './lmv-fleet.mjs';
 import {registerLmvFleet} from './lmv-fleet-api.mjs';
 import {createLiveSnapshot,createSerialLane} from './live-snapshot.mjs';
@@ -477,9 +477,9 @@ dashboardReadPool.on('error',error=>console.error('PostgreSQL Dashboard pool con
 fleetReadPool.on('error',error=>console.error('PostgreSQL fleet pool connection error (will reconnect on next query).',error));
 listenerPool.on('error',error=>console.error('PostgreSQL listener connection error (will reconnect on the next subscription).',error));
 process.on('unhandledRejection',(reason)=>console.error('Unhandled promise rejection (kept the server running).',reason));
-const sessionStore=createSessionStore(pool,{cleanup:async()=>({skipped:true,reason:'Historical session cleanup requires owner WhatsApp OTP approval; security token expiry remains active.'})});
+const sessionStore=createSessionStore(pool,{cleanup:async()=>({skipped:true,reason:'Historical session cleanup requires Telegram OTP approval; security token expiry remains active.'})});
 // The same sessions table, reached through the sign-in pool, for the login paths.
-const authSessionStore=createSessionStore(authPool,{cleanup:async()=>({skipped:true,reason:'Historical session cleanup requires owner WhatsApp OTP approval; security token expiry remains active.'})});
+const authSessionStore=createSessionStore(authPool,{cleanup:async()=>({skipped:true,reason:'Historical session cleanup requires Telegram OTP approval; security token expiry remains active.'})});
 const dashboardSessionStore=createSessionStore(dashboardReadPool);
 const fleetSessionStore=createSessionStore(fleetReadPool);
 function selectDashboardReadPool(req,res,next){
@@ -570,7 +570,7 @@ async function metaWhatsAppRuntimeEnv(purpose=''){
       META_WHATSAPP_ACCESS_TOKEN:String(settings.accessToken||process.env.META_WHATSAPP_ACCESS_TOKEN||'').trim(),
       META_WHATSAPP_BUSINESS_ACCOUNT_ID:String(settings.businessAccountId||process.env.META_WHATSAPP_BUSINESS_ACCOUNT_ID||'').trim(),
       META_GRAPH_VERSION:String(settings.graphVersion||process.env.META_GRAPH_VERSION||'v25.0').trim(),
-      META_WHATSAPP_DELIVERY_PAUSED:purpose==='equipmentMasterApprovalOtp'?process.env.META_WHATSAPP_DELIVERY_PAUSED:String(!reportSettings.enabled),
+      META_WHATSAPP_DELIVERY_PAUSED:String(!reportSettings.enabled),
       WHATSAPP_REPORT_SETTINGS:reportSettings,WHATSAPP_TEMPLATE_APPROVALS:approvals,
     };
   }catch(error){
@@ -1670,7 +1670,6 @@ app.use((req,res,next)=>{
 app.use(express.json({limit:'20mb',type:JSON_BODY_CONTENT_TYPES}));
 const deletionApproval=installDeletionApproval(app,{
   pool,rawPool,requireSession,
-  sms:createDeletionWhatsApp({readSettings:storedWhatsAppSettings}),
   skipApproval:async(req,route)=>{
     if(route==='/api/masters/:master/:id'&&deletionProtectedMaster(req.params.master))return true;
     return false;
@@ -1719,17 +1718,13 @@ app.post('/api/integrations/hr/open-leave',requireSession,async(req,res,next)=>{
     res.set('Cache-Control','no-store').json({grant,profile});
   }catch(error){next(error)}
 });
-// Equipment master: one shared OTP to the authorised mobiles approves each staged change set,
-// from Pulse or from Pulse-II. Direct writes to the master are closed.
+registerApprovalSettings(app,{pool,ready:deletionApproval.ready,requireSuper,requireTrueSuperAdmin});
+// Pulse and Pulse-II stage changes through the same Telegram approval service.
 const equipmentMasterChangeService=createEquipmentMasterChanges({pool,
  normalize:record=>normalizeOperationalSiteFields(equipmentMasterWithDoor(record)),
  identity:record=>equipmentIdentity(record),
- sendOtp:async({phone,otp,message})=>{
-  const purpose='equipmentMasterApprovalOtp';
-  const env=await metaWhatsAppRuntimeEnv(purpose);
-  try{await sendMetaWhatsAppTemplate({to:phone,templateKey:'passwordResetOtp',purpose,parameters:[otp]},{env});}
-  catch(error){if(error.code==='WHATSAPP_POLICY_PAUSED')throw error;await sendMetaWhatsAppText({to:phone,purpose,message},{env});}
- }});
+ sendOtp:({chatId,message})=>sendTelegramText({chatId,message,purpose:'equipmentMasterApprovalOtp',privateChat:true})
+});
 // An applied change set alters the fleet, so the shared read windows (Pulse-II fleet included) close.
 const equipmentMasterChanges={...equipmentMasterChangeService,
  verify:async(...args)=>{const result=await equipmentMasterChangeService.verify(...args);requestFeedCache.clear();clearMisReadWindows();return result;}};
@@ -2032,7 +2027,7 @@ async function applyOwnerLogRetention(){
 }
 let logRetentionRunning=false;
 async function runLogRetention(now=new Date(approvedDeletionTime()||Date.now())){
-  if(!deletionApproved())return {skipped:true,reason:'Automatic cleanup is held. Use Run now, review the exact selection, and approve by WhatsApp OTP.'};
+  if(!deletionApproved())return {skipped:true,reason:'Automatic cleanup is held. Use Run now, review the exact selection, and approve by Telegram OTP.'};
   if(logRetentionRunning)return {skipped:true,reason:'already running'};
   logRetentionRunning=true;
   try{
@@ -2656,7 +2651,7 @@ async function createStoredBackup({triggerType='Manual',actor={},scheduleSlot=nu
 
 async function pruneStoredBackups(){
   // Recovery files are retained until their individual deletion receives owner OTP approval.
-  return {skipped:true,reason:'Backup expiration is held for owner WhatsApp OTP approval.'};
+  return {skipped:true,reason:'Backup expiration is held for Telegram OTP approval.'};
 }
 
 let scheduledBackupRunning=false;
@@ -2765,17 +2760,8 @@ app.post('/api/login',async(req,res,next)=>{
   }catch(error){next(error)}
 });
 
-const passwordResetRequestMessage='If the user name has a registered mobile number or connected Telegram, a 6-digit OTP has been sent by WhatsApp or Telegram.';
 const passwordResetPhone=(record={})=>String(record.phone||record.phoneNo||record.phoneNumber||'').trim();
-const passwordResetDeliveryError='The OTP could not be delivered to your registered WhatsApp number. Ask an administrator to check WhatsApp Integration > alert history.';
-const passwordResetPausedError='WhatsApp OTP delivery is switched off in Report settings. Ask an administrator to turn on WhatsApp delivery and the "Password reset OTPs" switch.';
-async function recordPasswordResetDelivery({username='',user={},phone='',status=''}){
-  try{
-    await pool.query(`INSERT INTO whatsapp_alert_history
-      (report_type,target_name,report_level,recipient_name,recipient_phone,status) VALUES ($1,$2,$3,$4,$5,$6)`,
-      ['Password reset OTP',String(username||'').slice(0,120),'',String(user.employee||user.name||user.login||username||'').slice(0,120),String(phone||'').slice(0,40),String(status||'').slice(0,300)]);
-  }catch(error){console.error('Could not record password reset OTP delivery:',error.message)}
-}
+const passwordResetRequestMessage='If this account has Telegram connected, check your private Caliber Pulse chat for a 6-digit code. If no code arrives, contact your administrator.';
 
 app.post('/api/password-reset/request',async(req,res,next)=>{
   try{
@@ -2788,11 +2774,8 @@ app.post('/api/password-reset/request',async(req,res,next)=>{
     const loginRows=loginRecordCandidates(userRows,username);
     const exactRows=loginRows.filter(row=>String(row.record_data.login||'').trim().toLowerCase()===username);
     const candidates=exactRows.length?exactRows:loginRows;
-    if(candidates.length!==1||(!passwordResetPhone(candidates[0].record_data)&&!await linkedTelegramChat(candidates[0].record_data.login))){
-      await recordPasswordResetDelivery({username,user:candidates[0]?.record_data||{},
-        status:candidates.length===0?'Skipped - no user with this user name':candidates.length>1?`Skipped - ${candidates.length} users match this user name`:'Skipped - phone number missing'});
-      return res.status(202).json({message:passwordResetRequestMessage,resetToken:fallbackToken});
-    }
+    const telegramChat=candidates.length===1?await linkedTelegramChat(candidates[0].record_data.login):'';
+    if(!telegramChat)return res.status(202).json({message:passwordResetRequestMessage,resetToken:fallbackToken});
 
     const user=candidates[0],requestedIp=String(req.ip||req.socket?.remoteAddress||'').slice(0,100);
     const {rows:limits}=await pool.query(`SELECT
@@ -2800,8 +2783,6 @@ app.post('/api/password-reset/request',async(req,res,next)=>{
       COUNT(*) FILTER (WHERE requested_ip=$2 AND requested_ip<>'' AND created_at>NOW()-INTERVAL '1 hour')::int AS ip_requests
       FROM password_reset_sessions`,[user.id,requestedIp]);
     if(Number(limits[0]?.account_requests||0)>=PASSWORD_RESET_MAX_REQUESTS_PER_HOUR||Number(limits[0]?.ip_requests||0)>=20){
-      await recordPasswordResetDelivery({username,user:user.record_data,phone:passwordResetPhone(user.record_data),
-        status:`Skipped - rate limit (${limits[0]?.account_requests||0} requests for this account, ${limits[0]?.ip_requests||0} from ${requestedIp||'unknown IP'} in the last hour)`});
       return res.status(202).json({message:passwordResetRequestMessage,resetToken:fallbackToken});
     }
 
@@ -2812,37 +2793,14 @@ app.post('/api/password-reset/request',async(req,res,next)=>{
       VALUES ($1,$2,$3,$4,NOW()+($5::text||' minutes')::interval)`,[
         resetToken,user.id,hashPassword(otp),requestedIp,PASSWORD_RESET_OTP_TTL_MINUTES
       ]);
-    const phone=passwordResetPhone(user.record_data);
-    const whatsappEnv=await metaWhatsAppRuntimeEnv();
-    let status='Sent',paused=false;
-    // Users who connected Telegram also get the OTP in their private bot chat
-    // (never a group), so a reset still works when WhatsApp is paused.
-    const telegramChat=await linkedTelegramChat(user.record_data.login);
-    const telegramOtp=telegramChat?await sendTelegramText({chatId:telegramChat,purpose:'passwordResetOtp',privateChat:true,
-      message:`Caliber Pulse password reset\nOTP: ${otp}\nExpires in: ${PASSWORD_RESET_OTP_TTL_MINUTES} minutes\nDo not share this code.`})
-      .then(()=>true,error=>{console.error('Password reset OTP Telegram delivery failed:',error.message);return false}):false;
     try{
-      if(!phone)throw Object.assign(new Error('Phone number missing'),{code:'NO_PHONE'});
-      await sendMetaWhatsAppTemplate({to:phone,templateKey:'passwordResetOtp',parameters:[otp]},{env:whatsappEnv});
-    }catch(templateError){
-      console.warn('Password reset OTP template unavailable; using WhatsApp text fallback:',templateError.message);
-      try{
-        if(['WHATSAPP_POLICY_PAUSED','NO_PHONE'].includes(templateError.code))throw templateError;
-        await sendMetaWhatsAppText({to:phone,purpose:'passwordResetOtp',message:`Caliber Pulse password reset OTP: ${otp}. It expires in ${PASSWORD_RESET_OTP_TTL_MINUTES} minutes. Do not share this code.`},{env:whatsappEnv});
-        // Meta accepts free-form text but only delivers it inside an open 24-hour
-        // conversation, so flag it clearly instead of reporting a plain "Sent".
-        status=`Sent as plain text (delivered only if the user messaged the business number in the last 24 hours). Template failed: ${templateError.message}`;
-      }catch(deliveryError){
-        console.error('Password reset OTP delivery failed:',deliveryError.message);
-        paused=deliveryError.code==='WHATSAPP_POLICY_PAUSED';
-        status=paused?'Failed - paused by Report settings':`Failed - ${deliveryError.message} (template: ${templateError.message})`;
-        if(telegramOtp){status=`Sent by Telegram only. WhatsApp: ${status}`;paused=false}
-        else await pool.query('UPDATE password_reset_sessions SET used_at=NOW() WHERE token=$1',[resetToken]);
-      }
+      await sendTelegramText({chatId:telegramChat,purpose:'passwordResetOtp',privateChat:true,
+        message:`Caliber Pulse password reset\nOTP: ${otp}\nExpires in ${PASSWORD_RESET_OTP_TTL_MINUTES} minutes. Do not share this code.`});
+    }catch{
+      await pool.query('UPDATE password_reset_sessions SET used_at=NOW() WHERE token=$1',[resetToken]);
+      console.error('Password reset Telegram delivery failed');
+      return res.status(202).json({message:passwordResetRequestMessage,resetToken:fallbackToken});
     }
-    if(telegramOtp&&status==='Sent')status='Sent by WhatsApp and Telegram';
-    await recordPasswordResetDelivery({username,user:user.record_data,phone,status});
-    if(status.startsWith('Failed'))return res.status(paused?409:502).json({error:paused?passwordResetPausedError:passwordResetDeliveryError});
     res.status(202).json({message:passwordResetRequestMessage,resetToken});
   }catch(error){next(error)}
 });
@@ -2855,7 +2813,7 @@ app.post('/api/password-reset/confirm',async(req,res,next)=>{
     const otp=String(req.body?.otp||'').trim();
     const password=String(req.body?.password||'');
     const confirmation=String(req.body?.confirmation||'');
-    if(!resetToken||!validPasswordResetOtp(otp))return res.status(400).json({error:'Enter the valid 6-digit OTP sent to your mobile.'});
+    if(!resetToken||!validPasswordResetOtp(otp))return res.status(400).json({error:'Enter the valid 6-digit OTP sent to your private Telegram chat.'});
     if(password.length<8)return res.status(400).json({error:'The new password must contain at least 8 characters.'});
     if(password!==confirmation)return res.status(400).json({error:'The password confirmation does not match.'});
     await client.query('BEGIN');
@@ -3727,7 +3685,7 @@ app.post('/api/backups/import/restore',requireSuper,requireTrueSuperAdmin,async(
       const {rows:locks}=await client.query("SELECT pg_try_advisory_lock(hashtext('bdms_backup_operation')) AS locked");
       locked=Boolean(locks[0]?.locked);
       if(!locked)throw Object.assign(new Error('Another backup or restore is already running. Try again after it completes.'),{status:409});
-      restored=await restoreDatabase({client,input:pending.filePath,preserveTables:['deletion_approvals','backup_runs','full_backup_runs']});
+      restored=await restoreDatabase({client,input:pending.filePath,preserveTables:['deletion_approvals','deletion_approver_settings','backup_runs','full_backup_runs']});
     }finally{
       if(locked)await client.query("SELECT pg_advisory_unlock(hashtext('bdms_backup_operation'))").catch(()=>{});
       client.release();
@@ -4040,24 +3998,10 @@ app.get('/api/health',async(_req,res)=>{
   }
 });
 
-async function passwordResetTemplateStatus(env){
-  const templateName=META_WORKFLOW_TEMPLATES.passwordResetOtp.name;
-  const reportSettings=env.WHATSAPP_REPORT_SETTINGS||normalizeWhatsAppReportSettings();
-  if(env.META_WHATSAPP_DELIVERY_PAUSED==='true'||!whatsappPurposeEnabled(reportSettings,'passwordResetOtp'))
-    return {name:templateName,status:'PAUSED',detail:'Switched off in Report settings. Turn on WhatsApp delivery and "Password reset OTPs".'};
-  if(!env.META_WHATSAPP_BUSINESS_ACCOUNT_ID)return {name:templateName,status:'UNKNOWN',detail:'Add the WhatsApp Business Account ID to check template approval.'};
-  try{
-    const templates=await metaWhatsAppTemplateStatuses({env});
-    const template=templates.find((item)=>item.name===templateName);
-    return template?{name:templateName,status:String(template.status||'UNKNOWN'),detail:''}
-      :{name:templateName,status:'MISSING',detail:'Template not found in Meta. Save the settings again to submit it.'};
-  }catch(error){return {name:templateName,status:'UNKNOWN',detail:String(error?.message||'Template lookup failed.').slice(0,200)}}
-}
-
 app.get('/api/whatsapp/status',requireSuper,async(_req,res)=>{
   try{
     const env=await metaWhatsAppRuntimeEnv();
-    res.json({...await metaWhatsAppStatus({env}),otpTemplate:await passwordResetTemplateStatus(env),settings:await publicWhatsAppSettings()});
+    res.json({...await metaWhatsAppStatus({env}),settings:await publicWhatsAppSettings()});
   }
   catch(error){res.status(503).json({configured:true,connected:false,error:error instanceof Error?error.message:'Meta WhatsApp connection failed.'})}
 });
@@ -9489,7 +9433,7 @@ async function sendScheduledAuditLogExports(now=new Date()){
     try{
       await client.query('BEGIN');
       // Report delivery does not authorize erasing its source audit records.
-      // Use the Audit Trail purge screen for exact selection + WhatsApp OTP.
+      // Use the Audit Trail purge screen for exact selection + Telegram OTP.
       purgedEventCount=0;
       // Preserve session metadata for the dedicated backup-gated retention job.
       status=`Sent - ${confirmedEmails} administrator email(s) confirmed${deliveryFailures?`; ${deliveryFailures} WhatsApp warning(s)`:''}`;

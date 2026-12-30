@@ -5,7 +5,7 @@ const clean=(value)=>String(value??'').trim();
 const TELEGRAM_TEXT_LIMIT=4096;
 const TELEGRAM_CAPTION_LIMIT=1024;
 // Password reset OTPs are personal and must never reach a shared group.
-const PRIVATE_PURPOSES=new Set(['passwordResetOtp','misSignInOtp','misSignInApproval']);
+const PRIVATE_PURPOSES=new Set(['passwordResetOtp','equipmentMasterApprovalOtp','deletionApprovalOtp','misSignInOtp','misSignInApproval']);
 
 export function telegramConfiguration(env=process.env){
   const botToken=clean(env.TELEGRAM_BOT_TOKEN);
@@ -54,8 +54,8 @@ async function telegramRequest(method,{env,fetchImpl,json,form}){
 function assertReady(config,purpose,settings,privateChatId='',targetChatId=config.chatId){
   if(!config.configured){const error=new Error('Telegram is not configured.');error.code='TELEGRAM_NOT_CONFIGURED';throw error}
   // Personal messages such as OTPs may only go to one person's own chat, whose id is positive.
-  const allowedPrivate=PRIVATE_PURPOSES.has(purpose)&&/^\d+$/.test(privateChatId);
-  if(config.paused||!(allowedPrivate||telegramPurposeEnabled(settings,purpose,new Date(),targetChatId))){const error=new Error('Telegram delivery is paused for this message type.');error.code='TELEGRAM_POLICY_PAUSED';throw error}
+  const allowedPrivate=PRIVATE_PURPOSES.has(purpose)&&/^[1-9]\d*$/.test(privateChatId);
+  if((PRIVATE_PURPOSES.has(purpose)&&!allowedPrivate)||config.paused||!(allowedPrivate||telegramPurposeEnabled(settings,purpose,new Date(),targetChatId))){const error=new Error('Telegram delivery is paused for this message type.');error.code='TELEGRAM_POLICY_PAUSED';throw error}
 }
 
 export async function sendTelegramText({message,purpose='',settings,chatId,privateChat=false,replyMarkup},{env=process.env,fetchImpl=fetch}={}){

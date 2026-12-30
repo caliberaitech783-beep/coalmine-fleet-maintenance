@@ -16,8 +16,8 @@ export function installMisPulseBridge(app,{identity,readRequests,readAllRequests
     if(!site||site.length>200)return res.status(400).json({error:'A card site is required for Pulse equipment verification.'});
     return res.json(await readFleet(profile,site));
    }
-   // Pulse-II Equipment master edits: Pulse stages them, sends the one shared OTP and applies
-   // them only after that OTP, exactly as for edits typed in Pulse.
+   // Pulse-II Equipment master edits: Pulse stages them, sends individual Telegram OTPs and applies
+   // them only after one valid OTP, exactly as for edits typed in Pulse.
    if(equipmentChanges&&['equipment-changes','equipment-changes-verify'].includes(action)&&allowed.includes('Pulse Master Sync')){
     const by=await equipmentChanges.authorize(profile);
     if(action==='equipment-changes')return res.json(await equipmentChanges.request({changes:req.body?.changes,requestedBy:by,source:'Pulse-II'}));

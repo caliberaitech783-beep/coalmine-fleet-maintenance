@@ -195,8 +195,8 @@ test("Telegram keeps full messaging and is saved on the user's profile record", 
   assert.ok(server.includes("telegramChatId:previousRecord.telegramChatId,"));
   assert.ok(server.includes("const user=await saveTelegramOnUserRecord(rows[0].login,{chatId:update.chatId,username:update.username})||{};"));
   assert.ok(server.includes("await saveTelegramOnUserRecord(sessionLogin(req),null);"));
-  assert.ok(server.includes("const telegramChat=await linkedTelegramChat(user.record_data.login);"));
-  assert.ok(server.includes("if(telegramOtp){status=`Sent by Telegram only. WhatsApp: ${status}`;paused=false}"));
+  assert.ok(server.includes("await linkedTelegramChat(candidates[0].record_data.login)"));
+  assert.ok(server.includes("purpose:'passwordResetOtp',privateChat:true"));
 });
 
 test("Telegram can be required at login, with exempt users", async () => {
@@ -260,3 +260,16 @@ test("Telegram delivery history shows the employee name like WhatsApp rows", () 
   assert.ok(server.includes("COALESCE(NULLIF(trim(m.record_data->>'employee'),''),NULLIF(trim(m.record_data->>'name'),''),l.login) AS \"name\""));
   assert.ok(server.includes("[reportType,String(target||''),'Telegram',String(name||login),'Telegram',status]"));
 });
+
+for (const purpose of ['equipmentMasterApprovalOtp','deletionApprovalOtp']) {
+  test(purpose+' requires an explicit private chat even with a default group',async()=>{
+    const calls=[];
+    const options={env:{TELEGRAM_BOT_TOKEN:'test',TELEGRAM_DEFAULT_CHAT_ID:'-1234'},fetchImpl:async(url,init)=>{
+      calls.push(JSON.parse(init.body).chat_id);
+      return {ok:true,json:async()=>({ok:true,result:{message_id:1}})};
+    }};
+    for(const chatId of ['', '-1234','0'])await assert.rejects(sendTelegramText({purpose,message:'OTP',privateChat:true,chatId},options));
+    await sendTelegramText({purpose,message:'OTP',privateChat:true,chatId:'1234'},options);
+    assert.deepEqual(calls,['1234']);
+  });
+}

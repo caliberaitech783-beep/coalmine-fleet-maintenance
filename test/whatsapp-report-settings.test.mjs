@@ -23,7 +23,7 @@ test('an absent settings record enables all four alerts for operational users on
   }
   assert.deepEqual(settings.reminders,{offRoad:{enabled:true,hours:4},idle:{enabled:true,hours:1}});
   assert.deepEqual(settings.crm,{enabled:true,days:[0,1,2,3,4,5,6],times:['08:00','15:00','20:00'],recipientRoles:['Admin','Manager','Super Admin'],sendEmpty:true,format:'links'});
-  assert.deepEqual(settings.channels,{hierarchyReports:true,ticketCreated:true,ticketResolved:true,dailyUpdate:true,passwordResetOtp:true,manualReports:true});
+  assert.deepEqual(settings.channels,{hierarchyReports:true,ticketCreated:true,ticketResolved:true,dailyUpdate:true,manualReports:true});
   assert.equal(settings.quietHours.enabled,false);
   for(const [key,value] of Object.entries(settings.templates))assert.equal(value.variant,isSingleReportPurpose(key)?'inherit':'standard');
 });
@@ -52,7 +52,7 @@ test('pre-v2 saved routing migrates once while retaining pauses, reminders, sche
     }
     assert.deepEqual(result.reminders,input.reminders);
     assert.deepEqual(result.crm,{...input.crm,recipientRoles:['Admin','Manager','Super Admin']});
-    assert.deepEqual(result.channels,{...input.channels,ticketCreated:true,ticketResolved:true,dailyUpdate:true});
+    assert.deepEqual(result.channels,{hierarchyReports:false,manualReports:false,ticketCreated:true,ticketResolved:true,dailyUpdate:true});
     assert.deepEqual(result.quietHours,input.quietHours);
     assert.deepEqual(result.templates,input.templates);
     assert.deepEqual(ticketReportWindow(morning,result.crm),ticketReportWindow(morning,input.crm));
@@ -143,7 +143,7 @@ test('master, purpose and quiet-hour switches compose without an OTP bypass of t
   const settings=defaultWhatsAppReportSettings(),night=new Date('2026-09-08T18:30:00Z'),morning=new Date('2026-09-09T01:30:00Z');
   settings.quietHours.enabled=true;
   for(const {key} of PURPOSE_OPTIONS)assert.equal(whatsappPurposeEnabled(settings,key,night),false);
-  assert.equal(whatsappPurposeEnabled(settings,'passwordResetOtp',night),true);
+  assert.equal(whatsappPurposeEnabled(settings,'passwordResetOtp',night),false);
   assert.equal(whatsappPurposeEnabled(settings,'requestOpened',morning),true);
   settings.channels.passwordResetOtp=false;
   assert.equal(whatsappPurposeEnabled(settings,'passwordResetOtp',night),false);

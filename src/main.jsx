@@ -1,5 +1,6 @@
 import {followCaliberOneTab} from './caliber-one-tab.mjs';
 import {singleProbe,backoff} from './probe-control.mjs';
+import OtpSettings from './otp-settings.jsx';
 import {lockBodyScroll} from './body-scroll-lock.mjs';
 import {buildClosureFollowupReport} from './closure-followup-report.mjs';
 import {categoryLabel,categoriesForRepairType,subCategoriesForCategory,requestCategoryLabel} from '../repair-classification.mjs';
@@ -542,6 +543,7 @@ const nav = [
 // Administration menu (Admin and Super Admin). The four backup pages live here
 // beside the Recovery guide rather than in a header menu of their own.
 const adminNav = [
+  ["OTP settings", ShieldCheck],
   ["User Sessions", UserRound],
   ["Access structure", Users],
   ["Reporting structure", Building2],
@@ -1032,7 +1034,7 @@ function Login({ onLogin, theme, toggleTheme }) {
           <AuthModeTabs mode="reset" onModeChange={(mode) => { setLoginMode(mode); setError(""); }} />
           <small className="login-kicker"><LockKeyhole /> ACCOUNT RECOVERY</small>
           <h2>{resetRequest ? "Enter OTP" : "Reset password"}</h2>
-          <p>{resetRequest ? "Enter the 6-digit OTP sent to your registered WhatsApp mobile number, then create a new password." : "Enter your user name. We will send a password-reset OTP to your registered mobile number."}</p>
+          <p>{resetRequest ? "Enter the 6-digit OTP sent to your private Telegram chat, then create a new password." : "Enter your user name. We will send a password-reset OTP to your linked Telegram account."}</p>
           {!resetRequest ? <>
             <label className="login-label" htmlFor="reset-username">User name</label>
             <div className="login-input"><User aria-hidden="true" /><input id="reset-username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Enter your user name" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck="false" required autoFocus /></div>
@@ -1522,7 +1524,7 @@ function Side({ active, setActive, logout, open, permissions = {}, session, prof
         >
           <div className="nav-config-row"><button className={`header-nav-item${[...adminNav.map(([name])=>name),"Admin locks"].includes(active) ? " active" : ""}`} data-nav="admin" aria-haspopup="menu" aria-expanded={adminOpen} onClick={() => {setAdminSelectionClosed(false);closeMenus(); setAdminOpen(!adminOpen);}}><span className="header-nav-icon" aria-hidden="true"><ShieldCheck /></span><span className="nav-label">Admin</span><ChevronDown className="masters-chevron" /></button></div>
           <div className="masters-dropdown admin-dropdown" role="menu">
-            {adminNav.filter(([name])=>!backupAdminPages.has(name)&&(canViewAdmin||name==="User Sessions")).map(([name,Icon])=><div className="nav-config-row" key={name}><button role="menuitem" className={`workspace-menu-item${active===name?" active":""}`} data-workspace={adminMenuKeys[name] || "admin"} onClick={(event)=>selectDropdownPage(name,event,setAdminSelectionClosed)}><span className="workspace-icon" aria-hidden="true"><Icon /><i className="workspace-icon-glow" /></span><span className="nav-label">{name}</span></button></div>)}
+            {adminNav.filter(([name])=>!backupAdminPages.has(name)&&(name!=="OTP settings"||permissions.adminLevel==="Super Admin")&&(canViewAdmin||name==="User Sessions")).map(([name,Icon])=><div className="nav-config-row" key={name}><button role="menuitem" className={`workspace-menu-item${active===name?" active":""}`} data-workspace={adminMenuKeys[name] || "admin"} onClick={(event)=>selectDropdownPage(name,event,setAdminSelectionClosed)}><span className="workspace-icon" aria-hidden="true"><Icon /><i className="workspace-icon-glow" /></span><span className="nav-label">{name}</span></button></div>)}
             {permissions.adminLevel === "Super Admin" && <div className="nav-config-row"><button role="menuitem" className={`workspace-menu-item${active === "Admin locks" ? " active" : ""}`} data-workspace={adminMenuKeys["Admin locks"]} onClick={(event) => selectDropdownPage("Admin locks", event, setAdminSelectionClosed)}><span className="workspace-icon" aria-hidden="true"><ShieldCheck /><i className="workspace-icon-glow" /></span><span className="nav-label">Admin locks</span></button></div>}
             {/* Backup, export, import and schedule open from "Database", the last Admin entry. */}
             {canViewAdmin&&<ClockMenu label="Database" icon={Database} items={adminDatabaseNav} hours={adminDatabaseNav.map((_, index, all) => (22.5 + index * 135 / Math.max(1, all.length - 1)) / 30)} keyFor={(name) => adminMenuKeys[name] || "diagnostics"} active={active} workspace="backup" onSelect={(page, event) => selectDropdownPage(page, event, setAdminSelectionClosed)} />}
@@ -9335,8 +9337,7 @@ function useMasterRecords(name, seed = [], {enabled = true} = {}) {
       controller.abort();
     };
   }, [name, loadAttempt, authToken, enabled]);
-  // Equipment master is shared with Pulse-II: every change needs the one OTP sent to the
-  // authorised mobiles, then the list reloads with what was applied.
+  // Equipment master is shared with Pulse-II: every change needs one private Telegram code, then the list reloads with what was applied.
   const isEquipmentMaster = name === "Equipment master";
   const approveEquipment = async (changes, { silent = false } = {}) => {
     if (!changes.length) throw new Error("No saved equipment records were selected.");
@@ -9626,7 +9627,6 @@ function MetaWhatsAppSetup() {
       <div><span>Quality</span><strong>{connection?.qualityRating || "--"}</strong><small>Meta phone quality rating</small></div>
       <div><span>Recipients ready</span><strong>{readyRecipients}</strong><small>Users with a valid mobile number</small></div>
       <div><span>Mobile missing</span><strong>{missingRecipients}</strong><small>Complete in Users & employees</small></div>
-      <div><span>OTP template</span><strong>{connection?.otpTemplate?.status || "--"}</strong><small>{connection?.otpTemplate?.detail || (connection?.otpTemplate?.status === "APPROVED" ? "Password reset OTPs deliver by template" : "Password reset OTPs need an APPROVED template")}</small></div>
     </div>
     <form className="meta-whatsapp-form" onSubmit={saveSettings}>
       <div className="meta-whatsapp-form-heading"><div><h2>Provider credentials</h2><p>Credentials are encrypted in transit and secrets are never returned to this page.</p></div><ShieldCheck /></div>
@@ -12495,7 +12495,7 @@ function App() {
     if(name==="Audit Trail")return isAdministrator;
     if(name==="Recovery guide")return isAdministrator;
     if(name==="Print helper")return isAdministrator;
-    if(name==="Admin locks")return isAdministrator&&adminPermissions.adminLevel==="Super Admin";
+    if(name==="Admin locks"||name==="OTP settings")return isAdministrator&&adminPermissions.adminLevel==="Super Admin";
     if(name==="Manager Profile")return adminPermissions.adminLevel==="Manager";
     if(name==="Correction approvals")return correctionApprovalAccess;
     if(name==="Request correction")return correctionRequestAccess;
@@ -12898,6 +12898,8 @@ function App() {
     <ManagerDashboard canCreateRequest={activeNavigationPermissions.desktopManagerCreateRequest === true} onCreateRequest={addRequest} managerRole={adminPermissions.managerRole} managerRoles={adminPermissions.managerRoles} managerLocation={profileLocation} managerDesignationKey={profileDesignationKey} requests={requests} requestsLoaded={requestsLoaded} requestsError={requestsError} requestsUpdatedAt={requestState.updatedAt} onRefreshRequests={loadRequests} gotoEquipment={gotoEquipment} onApproveIdeal={(row)=>updateRequest(row.ref,{},"ideal-onroad")} onCancelIdeal={(row)=>updateRequest(row.ref,{},"idle-cancel")} onUpdateRequest={updateRequest} onAddDailyRemark={addDailyRemark} TimelineButton={RequestTimelineButton} />
   ) : renderedActive === "Tickets" ? (
     <TicketPage session={session} />
+  ) : renderedActive === "OTP settings" ? (
+    <OtpSettings session={session} />
   ) : renderedActive === "Admin locks" ? (
     <AdminLockManagement session={session} />
   ) : renderedActive === "Request corrections" || renderedActive === "Correction approvals" || renderedActive === "Request correction" ? (

@@ -69,7 +69,7 @@ test('the job runs once per India day', async () => {
 test('without WhatsApp approval automatic cleanup writes nothing, even when retention is configured', async () => {
   const {runLogRetention,statements}=harness({auditDays:5,mediaDays:1});
   const result=await runLogRetention(now);
-  assert.equal(result.skipped,true);assert.match(result.reason,/WhatsApp OTP/);
+  assert.equal(result.skipped,true);assert.match(result.reason,/Telegram OTP/);
   assert.equal(statements.length,0);
 });
 

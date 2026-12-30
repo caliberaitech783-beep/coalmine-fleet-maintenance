@@ -23,25 +23,25 @@ test('deletion dialog requires confirmation and OTP; cancel never replays; mobil
   await page.route('**/api/**',async route=>{
     const request=route.request();const path=new URL(request.url()).pathname;
     if(path==='/api/poll'){polls++;return route.fulfill({json:{ok:true}});}
-    if(path.endsWith('/send')){sends++;assert.equal(request.postDataJSON().confirmation,'Approve deletion of the listed items');return route.fulfill({json:{phone:'+91 ******5281'}});}
+    if(path.endsWith('/send')){sends++;assert.equal(request.postDataJSON().confirmation,'Approve deletion of the listed items');return route.fulfill({json:{approvers:['A','B','C']}});}
     if(path.endsWith('/verify')){verifications++;assert.equal(request.postDataJSON().otp,'123456');return route.fulfill({json:{approved:true}});}
     if(request.headers()['x-deletion-approval']){writes++;return route.fulfill({status:204});}
-    return route.fulfill({status:428,json:{deletionApproval:{id:'11111111-1111-4111-8111-111111111111',items:[{table:'maintenance_requests',id:'TEST-1',label:'Fictional truck'}],impact:'Removes this test record.',recovery:'Test backup only.',phone:'+91 ******5281',channel:'WhatsApp',deliveryConfigured:true}}});
+    return route.fulfill({status:428,json:{deletionApproval:{id:'11111111-1111-4111-8111-111111111111',items:[{table:'maintenance_requests',id:'TEST-1',label:'Fictional truck'}],impact:'Removes this test record.',recovery:'Test backup only.',approvers:['A','B','C'],channel:'Telegram',deliveryConfigured:true}}});
   });
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/otp-harness`);
   await page.locator('#delete').click();const dialog=page.getByRole('dialog');await dialog.waitFor();
   await page.evaluate(()=>{void window.poll().then(result=>window.pollResult=result.status);});
   assert.equal(polls,0);
   await page.getByLabel('Reason for deletion').fill('Remove fictional test data');
-  assert.equal(await page.getByRole('button',{name:'Send WhatsApp OTP'}).isDisabled(),true);
+  assert.equal(await page.getByRole('button',{name:'Send Telegram OTP'}).isDisabled(),true);
   await page.getByLabel('Type “Approve deletion of the listed items”').fill('Approve deletion of the listed items');
-  await page.getByRole('button',{name:'Send WhatsApp OTP'}).click();
-  await page.getByLabel('WhatsApp verification code').waitFor();
+  await page.getByRole('button',{name:'Send Telegram OTP'}).click();
+  await page.getByLabel('Telegram verification code').waitFor();
   if(process.env.OTP_TEST_SCREENSHOT_DIR){
     await mkdir(process.env.OTP_TEST_SCREENSHOT_DIR,{recursive:true});
-    await page.screenshot({path:path.join(process.env.OTP_TEST_SCREENSHOT_DIR,'whatsapp-otp-test.png')});
+    await page.screenshot({path:path.join(process.env.OTP_TEST_SCREENSHOT_DIR,'telegram-otp-test.png')});
   }
-  await page.getByLabel('WhatsApp verification code').fill('123456');
+  await page.getByLabel('Telegram verification code').fill('123456');
   await page.getByRole('button',{name:'Verify and perform approved action'}).click();
   await page.waitForFunction(()=>window.result===204);assert.deepEqual({writes,sends,verifications},{writes:1,sends:1,verifications:1});
   await page.waitForFunction(()=>window.pollResult===200);assert.equal(polls,1);

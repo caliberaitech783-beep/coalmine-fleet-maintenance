@@ -46,14 +46,14 @@ function ApprovalDialog({preview,request,initialReason,onComplete,signal}) {
     <p><strong>{preview.items.length} affected records.</strong> Review the exact items below before authorizing deletion.</p>
     <div className="deletion-approval-items"><table><thead><tr><th>Location</th><th>Record ID</th><th>Name / reference</th></tr></thead><tbody>{preview.items.map((item,index)=><tr key={`${item.table}:${item.id}:${index}`}><td>{item.table}</td><td>{item.id}</td><td>{item.label || '—'}</td></tr>)}</tbody></table></div>
     <p><strong>Impact:</strong> {preview.impact}</p><p><strong>Recovery:</strong> {preview.recovery}</p>
-    <p>The WhatsApp code goes only to <strong>{preview.phone}</strong>. It expires after 10 minutes and permits one execution of this selection.</p>
-    {!preview.deliveryConfigured&&<p role="alert" className="deletion-approval-error">Deletion is blocked until the Fast2SMS WhatsApp sender and approved authentication template are configured.</p>}
+    <p>Private Telegram approvers: <strong>{preview.approvers?.join(', ') || 'Not configured'}</strong>. Any one code approves this selection once within 10 minutes.</p>
+    {!preview.deliveryConfigured&&<p role="alert" className="deletion-approval-error">Deletion is blocked until a Super Admin selects three users with distinct private Telegram chats in Admin → OTP settings.</p>}
     <form onSubmit={act}>
       <label>Reason for deletion<textarea required maxLength={500} value={reason} disabled={busy||sent} onChange={event=>setReason(event.target.value)}/></label>
       {!sent?<label>Type “{expected}” to confirm this exact selection<input required autoComplete="off" value={confirmation} disabled={busy} onChange={event=>setConfirmation(event.target.value)}/></label>:
-        <label>WhatsApp verification code<input autoFocus required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={otp} disabled={busy} onChange={event=>setOtp(event.target.value.replace(/\D/g,'').slice(0,6))}/></label>}
+        <label>Telegram verification code<input autoFocus required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={otp} disabled={busy} onChange={event=>setOtp(event.target.value.replace(/\D/g,'').slice(0,6))}/></label>}
       {error&&<p className="deletion-approval-error" role="alert">{error}</p>}
-      <footer><button type="button" disabled={busy} onClick={()=>onComplete(false)}>Cancel</button><button type="submit" disabled={busy||!preview.deliveryConfigured||(!sent&&(!reason.trim()||confirmation!==expected))||(sent&&otp.length!==6)}>{busy?'Verifying…':sent?'Verify and perform approved action':'Send WhatsApp OTP'}</button></footer>
+      <footer><button type="button" disabled={busy} onClick={()=>onComplete(false)}>Cancel</button><button type="submit" disabled={busy||!preview.deliveryConfigured||(!sent&&(!reason.trim()||confirmation!==expected))||(sent&&otp.length!==6)}>{busy?'Verifying…':sent?'Verify and perform approved action':'Send Telegram OTP'}</button></footer>
     </form>
   </section></div>;
 }

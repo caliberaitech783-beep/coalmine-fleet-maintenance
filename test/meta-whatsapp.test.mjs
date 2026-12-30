@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {META_WORKFLOW_TEMPLATES,metaWhatsAppConfiguration,normalizeWhatsAppRecipient,registerMetaWhatsAppPhone,sendMetaWhatsAppDocument,sendMetaWhatsAppTemplate,sendMetaWhatsAppText,submitMetaWhatsAppTemplates} from '../meta-whatsapp.mjs';
 
-test('Equipment approval OTP uses the authentication template while reports are paused',async()=>{
+test('Equipment approval OTP is blocked while reports are paused',async()=>{
   const env={META_WHATSAPP_ACCESS_TOKEN:'test',META_WHATSAPP_PHONE_NUMBER_ID:'123',WHATSAPP_REPORT_SETTINGS:{enabled:false}};
   const send={to:'910000000001',templateKey:'passwordResetOtp',parameters:['123456']};
   const fetchImpl=async(_url,{body})=>{
@@ -11,7 +11,7 @@ test('Equipment approval OTP uses the authentication template while reports are 
   };
   await assert.rejects(sendMetaWhatsAppTemplate(send,{env,fetchImpl}),{code:'WHATSAPP_POLICY_PAUSED'});
   const approval={...send,purpose:'equipmentMasterApprovalOtp'};
-  assert.equal((await sendMetaWhatsAppTemplate(approval,{env,fetchImpl})).sent,true);
+  await assert.rejects(sendMetaWhatsAppTemplate(approval,{env,fetchImpl}),{code:'WHATSAPP_POLICY_PAUSED'});
   await assert.rejects(sendMetaWhatsAppTemplate(approval,{env:{...env,META_WHATSAPP_DELIVERY_PAUSED:'true'},fetchImpl}),{code:'WHATSAPP_POLICY_PAUSED'});
 });
 
@@ -52,16 +52,8 @@ test('Cloud API template delivery uses approved template parameters',async()=>{
   assert.equal(values.length,9);assert.equal(values[1].text,'TIC/1');assert.equal(values[6].text,'Admin');
 });
 
-test('password reset delivery supplies the OTP to the authentication body and copy-code button',async()=>{
-  let request;
-  await sendMetaWhatsAppTemplate({to:'9420476281',templateKey:'passwordResetOtp',parameters:['123456']},{
-    env:{META_WHATSAPP_ACCESS_TOKEN:'secret',META_WHATSAPP_PHONE_NUMBER_ID:'123'},
-    fetchImpl:async(url,options)=>{request={url,options};return {ok:true,json:async()=>({messages:[{id:'wamid.otp'}]})}},
-  });
-  assert.deepEqual(JSON.parse(request.options.body).template.components,[
-    {type:'body',parameters:[{type:'text',text:'123456'}]},
-    {type:'button',sub_type:'url',index:'0',parameters:[{type:'text',text:'123456'}]},
-  ]);
+test('WhatsApp blocks OTPs even without a report policy',async()=>{
+  await assert.rejects(sendMetaWhatsAppTemplate({templateKey:'passwordResetOtp',parameters:['123456']}),{code:'WHATSAPP_POLICY_PAUSED'});
 });
 
 test('template submission creates missing utility templates and preserves existing ones',async()=>{

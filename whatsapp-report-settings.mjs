@@ -45,7 +45,7 @@ export function defaultWhatsAppReportSettings() {
     events:Object.fromEntries(EVENT_OPTIONS.map(({key})=>[key,{enabled:true,recipientRoles:[...DEFAULT_WORKFLOW_ALERT_ROLES]}])),
     reminders:{offRoad:{enabled:true,hours:4},idle:{enabled:true,hours:1}},
     crm:{enabled:true,days:[0,1,2,3,4,5,6],times:['08:00','15:00','20:00'],recipientRoles:[...DEFAULT_CRM_REPORT_ROLES],sendEmpty:true,format:'links'},
-    channels:{hierarchyReports:true,ticketCreated:true,ticketResolved:true,dailyUpdate:true,passwordResetOtp:true,manualReports:true},
+    channels:{hierarchyReports:true,ticketCreated:true,ticketResolved:true,dailyUpdate:true,manualReports:true},
     quietHours:{enabled:false,start:'22:00',end:'07:00',allowedPurposes:[]},
     templates:Object.fromEntries(PURPOSE_OPTIONS.map(({key})=>[key,{variant:isSingleReportPurpose(key)?'inherit':'standard',body:''}])),
   };
@@ -96,9 +96,8 @@ export function isWhatsAppQuietTime(settings,now=new Date()) {
 }
 
 export function whatsappPurposeEnabled(settings,purpose='',now=new Date()) {
-  if(purpose==='equipmentMasterApprovalOtp')return true;
+  if(/otp$/i.test(purpose))return false;
   if(!settings.enabled)return false;
-  if(purpose==='passwordResetOtp')return settings.channels.passwordResetOtp;
   if(isWhatsAppQuietTime(settings,now)&&!(settings.quietHours.allowedPurposes||[]).includes(purpose))return false;
   const event=EVENT_OPTIONS.find(option=>option.purpose===purpose);
   if(event)return settings.events[event.key].enabled;

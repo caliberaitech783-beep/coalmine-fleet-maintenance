@@ -1,23 +1,19 @@
+import {equipmentRecipients} from './telegram-approvals.mjs';
 import {randomBytes} from 'node:crypto';
 import {deleteOtpApprovedEquipment} from './deletion-approval.mjs';
 import {
-  applyEquipmentApproval, equipmentApprovalSchema, prepareSharedEquipmentApproval, saveEquipmentApproval,
+  applyEquipmentApproval, equipmentApprovalSchema, prepareEquipmentApproval, saveEquipmentApproval,
 } from './equipment-master-approval.mjs';
 
 // Pulse owns the Equipment master. Every add, edit and delete, whether typed in Pulse or sent
-// from Pulse-II, is staged as one change set and applied only after one shared OTP, sent to
-// the three authorised mobiles, is entered. Pulse-II reads the result back through its
+// from Pulse-II, is staged as one change set and applied only after an individual Telegram OTP from one of
+// the three authorised users, is entered. Pulse-II reads the result back through its
 // normal master sync, so both applications always show the same Equipment master.
 export const EQUIPMENT_MASTER = 'Equipment master';
 export const MAX_CHANGES_PER_OTP = 5000;
 const OPERATIONS = ['add', 'edit', 'delete'];
 const text = (value, max = 200) => String(value ?? '').trim().slice(0, max);
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), {status}); };
-export const maskPhone = phone => {
-  const digits = String(phone).replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-  return digits.length >= 4 ? `${'•'.repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}` : '••••';
-};
-
 // Validates the staged list and turns it into the frozen change set the OTP approves.
 export function normalizeEquipmentChanges(input, {normalize = record => record} = {}) {
   if (!Array.isArray(input) || !input.length) fail('Add, edit or delete at least one equipment record before requesting the OTP.');
@@ -111,7 +107,7 @@ export async function applyEquipmentChangeSet(client, changes, {identity = () =>
 
 const SECRET_SCHEMA = `CREATE TABLE IF NOT EXISTS equipment_master_approval_secret (id INTEGER PRIMARY KEY CHECK (id=1), secret TEXT NOT NULL)`;
 
-export function createEquipmentMasterChanges({pool, sendOtp, normalize, identity, env = process.env, now = () => Date.now()}) {
+export function createEquipmentMasterChanges({pool, sendOtp, recipientsFor = equipmentRecipients, normalize, identity, env = process.env, now = () => Date.now()}) {
   let ready;
   const init = () => ready ||= (async () => {
     await pool.query(equipmentApprovalSchema);
@@ -140,28 +136,36 @@ export function createEquipmentMasterChanges({pool, sendOtp, normalize, identity
       }
       const summary = changeSummary(frozen);
       const change = {changes: frozen, summary, requestedBy: text(requestedBy, 120) || 'Unknown user', source: text(source, 40), requestedAt: new Date(now()).toISOString()};
-      const {request, recipients} = prepareSharedEquipmentApproval({change, secret: await secret(), now: now()});
-      const otp = recipients[0].code, message = otpMessage({otp, summary, requestedBy: change.requestedBy, source: change.source});
-      const sent = [], failures = [];
-      for (const {phone} of recipients) {
-        try { await sendOtp({phone, otp, message}); sent.push(phone); } catch (error) { failures.push(`${maskPhone(phone)}: ${error.message}`); }
+      const accounts = await recipientsFor(pool);
+      const {request, recipients} = prepareEquipmentApproval({change, accounts, secret: await secret(), now: now()});
+      const failures = [];
+      request.sentTo = [];
+      for (const {login, name, chat, code:otp} of recipients) {
+        const message = otpMessage({otp, summary, requestedBy: change.requestedBy, source: change.source});
+        try {
+          await sendOtp({chatId:chat,otp,message});
+          request.sentTo.push(name);
+        } catch {
+          failures.push(name);
+          request.telegram = request.telegram.filter(entry => entry.login !== login);
+        }
       }
-      if (!sent.length) fail(`The OTP could not be sent to any authorised mobile. ${failures.join(' ')}`.trim(), 502);
-      request.sentTo = sent.map(maskPhone);
+      if (!request.sentTo.length) fail('The OTP could not be sent to any authorised Telegram chat.', 502);
       await saveEquipmentApproval(pool, request);
       return {id: request.id, expiresAt: new Date(request.expiresAt).toISOString(), sentTo: request.sentTo, failures, summary};
     },
     async verify(id, code) {
       if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) fail('This OTP request is invalid. Request a new OTP.');
       await init();
-      let applied = [];
-      const status = await applyEquipmentApproval(pool, id, {code: text(code, 12), secret: await secret(), now: now()}, async (client, change) => {
+      let applied = [], approvedBy;
+      const status = await applyEquipmentApproval(pool, id, {code: text(code, 12), secret: await secret(), now: now()}, async (client, change, login) => {
+        approvedBy = login;
         applied = await applyEquipmentChangeSet(client, change.changes, {identity});
       });
       if (status === 'invalid') fail('Wrong OTP. Check the code and try again.');
       if (status === 'unavailable') fail('Too many wrong attempts. Request a new OTP.', 409);
       if (status !== 'approved') fail('This OTP has expired or was already used. Request a new OTP.', 409);
-      return {status, applied, summary: changeSummary(applied)};
+      return {status, applied, approvedBy, summary: changeSummary(applied)};
     },
   };
 }
@@ -177,7 +181,7 @@ export function registerEquipmentMasterChanges(app, {service, requireSuper, audi
   };
   app.use('/api/masters/:master', (req, res, next) => {
     if (write(req) && decodeURIComponent(req.params.master) === EQUIPMENT_MASTER)
-      return res.status(409).json({error: 'Equipment master changes need the shared OTP. Stage the changes and use Request OTP.', code: 'equipment_otp_required'});
+      return res.status(409).json({error: 'Equipment master changes need a Telegram OTP. Stage the changes and use Request OTP.', code: 'equipment_otp_required'});
     next();
   });
   app.post('/api/equipment-master/changes', guard, respond(async req => {
@@ -187,7 +191,7 @@ export function registerEquipmentMasterChanges(app, {service, requireSuper, audi
   }));
   app.post('/api/equipment-master/changes/:id/verify', guard, respond(async req => {
     const result = await service.verify(req.params.id, req.body?.otp);
-    audit(req, {action: 'Apply Equipment master changes by OTP', reference: req.params.id, details: result.summary});
+    audit(req, {action: 'Apply Equipment master changes by OTP', reference: req.params.id, details: {...result.summary, approvedBy:result.approvedBy}});
     return result;
   }));
 }

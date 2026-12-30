@@ -18,8 +18,8 @@ test('first-trip reset is restricted to the same request acceptance row',async()
     sql:'DELETE FROM production_first_trip_acceptances WHERE request_reference=$1',
     values:['REQ-123'],
   }]);
-  await assert.rejects(pool.query('DELETE FROM production_first_trip_acceptances WHERE request_reference=$1',['REQ-OTHER']),/WhatsApp OTP approval/);
-  await assert.rejects(pool.query('DELETE FROM maintenance_requests WHERE reference=$1',['REQ-123']),/WhatsApp OTP approval/);
+  await assert.rejects(pool.query('DELETE FROM production_first_trip_acceptances WHERE request_reference=$1',['REQ-OTHER']),/Telegram OTP approval/);
+  await assert.rejects(pool.query('DELETE FROM maintenance_requests WHERE reference=$1',['REQ-123']),/Telegram OTP approval/);
   assert.throws(()=>resetProductionFirstTripAcceptance(pool,'  '),/request reference/i);
 });
 
@@ -27,6 +27,6 @@ test('close handler uses the narrow reset and contains no OTP requirement',()=>{
   const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
   const close=server.slice(server.indexOf("app.patch('/api/requests/:reference/close'"),server.indexOf("app.patch('/api/requests/:reference/ideal-onroad'"));
   assert.match(close,/await resetProductionFirstTripAcceptance\(client,reference\)/);
-  assert.doesNotMatch(close,/approve its removal by WhatsApp OTP/);
+  assert.doesNotMatch(close,/approve its removal by Telegram OTP/);
   assert.doesNotMatch(close,/DELETE FROM production_first_trip_acceptances/);
 });

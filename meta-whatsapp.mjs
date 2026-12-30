@@ -10,7 +10,7 @@ let deliveryPolicyReader=null;
 export function setWhatsAppDeliveryPolicyReader(reader){deliveryPolicyReader=reader;}
 const assertDeliveryActive=async(env,purpose='')=>{
   const settings=normalizeWhatsAppReportSettings(deliveryPolicyReader?await deliveryPolicyReader():env.WHATSAPP_REPORT_SETTINGS);
-  if(deliveryPaused(env)||((deliveryPolicyReader||env.WHATSAPP_REPORT_SETTINGS)&&!whatsappPurposeEnabled(settings,purpose))){
+  if(/otp$/i.test(purpose)||deliveryPaused(env)||((deliveryPolicyReader||env.WHATSAPP_REPORT_SETTINGS)&&!whatsappPurposeEnabled(settings,purpose))){
     const error=new Error('WhatsApp delivery is paused by Report settings.');
     error.code='WHATSAPP_POLICY_PAUSED';error.status=409;throw error;
   }
@@ -128,6 +128,7 @@ export async function sendMetaWhatsAppTemplate({to,templateKey,parameters=[],pur
   const config=metaWhatsAppConfiguration(env);
   const recipient=normalizeWhatsAppRecipient(to);
   const template=effectiveReportTemplate(purpose,settings,env.WHATSAPP_TEMPLATE_APPROVALS)||META_WORKFLOW_TEMPLATES[templateKey];
+  if(template?.otpButton)throw new Error('OTPs are available only through private Telegram chats.');
   if(!template)throw new Error(`Unknown Meta WhatsApp template: ${templateKey}`);
   if(!recipient||recipient.length<10||recipient.length>15)throw new Error('A valid WhatsApp recipient phone number is required.');
   const values=whatsAppMessageParameters(purpose,parameters,context);

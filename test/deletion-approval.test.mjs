@@ -3,15 +3,18 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import {PGlite} from '@electric-sql/pglite';
 import {protectDeletionPool,installDeletionApproval,resolveDeletionSelection,destructiveTables,assertDeletionSql} from '../deletion-approval.mjs';
-import {createDeletionWhatsApp,DELETION_PHONE} from '../deletion-sms.mjs';
+import {deletionTelegram,registerApprovalSettings} from '../telegram-approvals.mjs';
 import {housekeepingCategory} from '../data-housekeeping.mjs';
 import {restoreDatabase,BACKUP_FORMAT} from '../database-backup.mjs';
-import {hashPassword,verifyPassword} from '../password-auth.mjs';
 
 async function fixture(t,{configured=true,deleteOther=false,failDelete=false}={}) {
   const db=new PGlite();
   await db.exec(`CREATE TABLE maintenance_requests(reference TEXT PRIMARY KEY, name TEXT,
     complaint_audio TEXT DEFAULT '',complaint_media JSONB DEFAULT '[]',maintenance_audio TEXT DEFAULT '',first_trip_card_image TEXT DEFAULT '',verified_at TIMESTAMPTZ);
+    CREATE TABLE master_records(id SERIAL PRIMARY KEY,master_name TEXT,record_data JSONB,login_blocked BOOLEAN DEFAULT false);
+    CREATE TABLE telegram_user_links(login TEXT,chat_id TEXT);
+    INSERT INTO master_records(master_name,record_data) SELECT 'Users & employees',jsonb_build_object('login','user'||i) FROM generate_series(1,4) i;
+    INSERT INTO telegram_user_links SELECT 'user'||i,i::text FROM generate_series(1,4) i;
     CREATE TABLE maintenance_daily_remarks(id SERIAL PRIMARY KEY,request_reference TEXT REFERENCES maintenance_requests(reference) ON DELETE CASCADE);
     CREATE TABLE production_first_trip_acceptances(request_reference TEXT PRIMARY KEY REFERENCES maintenance_requests(reference) ON DELETE CASCADE);
     CREATE TABLE request_corrections(id SERIAL PRIMARY KEY,request_reference TEXT);
@@ -29,11 +32,15 @@ async function fixture(t,{configured=true,deleteOther=false,failDelete=false}={}
   const rawPool={connect,query:async(...args)=>{const client=await connect();try{return await client.query(...args);}finally{client.release();}}};
   const pool=protectDeletionPool(rawPool),app=express();app.use(express.json());
   const requireSession=(req,res,next)=>{if(!/^Bearer (owner|other)$/.test(req.get('Authorization') || ''))return res.status(401).json({error:'Sign in'});req.session={login:req.get('Authorization'),role:'super'};next();};
-  let sent=0,checks=0,executed=0;
+  let sent=0,executed=0;
+  const messages=[];
+  const telegram=deletionTelegram(async msg=>{sent++;messages.push(msg);});
   const service=installDeletionApproval(app,{pool,rawPool,requireSession,
     resolveSelection:(req,route,client)=>resolveDeletionSelection(req,route,client,{housekeeping:housekeepingCategory,cutoff:()=>({cutoff:new Date('2026-10-01T00:00:00Z')})}),
-    sms:{configured:async()=>configured,send:async()=>{sent++;if(!configured)throw Object.assign(Error('WhatsApp not configured'),{status:503});return {id:'fast2sms-whatsapp:wamid.fictional-request',otpHash:hashPassword('123456')};},check:async(_id,code,otpHash)=>{checks++;return verifyPassword(code,otpHash);}}});
+    telegram});
   await service.ready();
+  registerApprovalSettings(app,{pool,ready:service.ready,requireSuper:requireSession,requireTrueSuperAdmin:(req,res,next)=>req.session.login==='Bearer owner'?next():res.sendStatus(403)});
+  if(configured)await db.query(`INSERT INTO deletion_approver_settings VALUES (1,gen_random_uuid(),$1::jsonb)`,[JSON.stringify(['1','2','3'].map(id=>({id,login:'user'+id})))]);
   app.delete('/api/requests/:reference',requireSession,async(req,res,next)=>{
     const client=await pool.connect();try{
       await client.query('BEGIN');
@@ -58,19 +65,25 @@ async function fixture(t,{configured=true,deleteOther=false,failDelete=false}={}
   };
   const preview=async()=>{const response=await call('/api/requests/TEST-1',{method:'DELETE'});assert.equal(response.status,428,JSON.stringify(response.data));return response.data.deletionApproval;};
   const send=id=>call(`/api/deletion-approvals/${id}/send`,{body:{confirmation:'Approve deletion of the listed items',reason:'Remove fictional test record'}});
-  const verify=(id,otp='123456')=>call(`/api/deletion-approvals/${id}/verify`,{body:{otp}});
-  return {db,pool,rawPool,call,preview,send,verify,counters:()=>({sent,checks,executed})};
+  const verify=(id,otp=messages[1].message.match(/OTP: (\d{6})/)[1])=>call(`/api/deletion-approvals/${id}/verify`,{body:{otp}});
+  return {db,pool,rawPool,call,preview,send,verify,counters:()=>({sent,messages,executed})};
 }
 
-test('preview, explicit confirmation and WhatsApp verification are required; approval is single use',async t=>{
+test('preview, explicit confirmation and Telegram verification are required; approval is single use',async t=>{
   const f=await fixture(t),preview=await f.preview();
   assert.deepEqual(new Set(preview.items.map(row=>row.table)),new Set(['maintenance_requests','maintenance_daily_remarks','request_corrections']));
   assert.equal(f.counters().executed,0);assert.equal(f.counters().sent,0);
   assert.equal((await f.call('/api/requests/TEST-1',{method:'DELETE',approval:preview.id})).status,403);
   assert.equal((await f.call(`/api/deletion-approvals/${preview.id}/send`,{body:{reason:'test'}})).status,400);
   assert.equal((await f.send(preview.id)).status,200);
+  const {messages}=f.counters();
+  assert.deepEqual(messages.map(m=>m.chatId),['1','2','3']);
+  assert.ok(messages.every(m=>m.privateChat));
+  assert.equal(new Set(messages.map(m=>m.message.match(/OTP: (\d{6})/)[1])).size,3);
   assert.equal((await f.verify(preview.id,'000000')).status,400);
   assert.equal((await f.verify(preview.id)).status,200);
+  assert.equal((await f.db.query('SELECT approved_by FROM deletion_approvals')).rows[0].approved_by,'user2');
+  assert.equal((await f.verify(preview.id,messages[0].message.match(/OTP: (\d{6})/)[1])).status,409);
   assert.equal((await f.call('/api/requests/TEST-1',{method:'DELETE',approval:preview.id})).status,204);
   assert.equal((await f.db.query("SELECT * FROM maintenance_requests WHERE reference='TEST-1'")).rows.length,0);
   assert.equal((await f.db.query('SELECT * FROM maintenance_daily_remarks')).rows.length,0);
@@ -88,17 +101,17 @@ test('changed records, changed targets and another session cannot reuse approval
   assert.equal(f.counters().executed,0);
 });
 
-test('attempt limits, expiry and WhatsApp failures fail closed',async t=>{
+test('attempt limits, expiry and Telegram failures fail closed',async t=>{
   const f=await fixture(t),p=await f.preview();await f.send(p.id);
   for(let i=0;i<5;i++)assert.equal((await f.verify(p.id,'000000')).status,400);
-  assert.equal((await f.verify(p.id)).status,409);assert.equal(f.counters().checks,5);
+  assert.equal((await f.verify(p.id)).status,409);assert.equal((await f.db.query('SELECT attempts FROM deletion_approvals')).rows[0].attempts,5);
   const p2=await f.preview();await f.db.query("UPDATE deletion_approvals SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",[p2.id]);
   assert.equal((await f.send(p2.id)).status,410);assert.equal(f.counters().executed,0);
 });
 
-test('unconfigured WhatsApp, rate limiting and missing preview adapters cannot delete',async t=>{
+test('unconfigured Telegram, rate limiting and missing preview adapters cannot delete',async t=>{
   const f=await fixture(t,{configured:false}),p=await f.preview();assert.equal(p.deliveryConfigured,false);
-  assert.equal((await f.send(p.id)).status,503);
+  assert.equal((await f.send(p.id)).status,409);
   const p2=await f.preview();assert.equal((await f.send(p2.id)).status,429);
   assert.equal((await f.call('/api/unprotected-delete')).status,403);
   assert.equal((await f.call('/api/unknown/1',{method:'DELETE'})).status,403);
@@ -111,9 +124,9 @@ test('concurrent replays execute exactly once',async t=>{
   assert.deepEqual(responses.map(row=>row.status).sort(),[204,403]);assert.equal(f.counters().executed,1);
 });
 
-test('previously verified Twilio and SMS approvals cannot authorize deletion after the WhatsApp switch',async t=>{
+test('previously verified Twilio and SMS approvals cannot authorize deletion after the Telegram switch',async t=>{
   const f=await fixture(t),p=await f.preview();await f.send(p.id);await f.verify(p.id);
-  for(const id of [`VE${'1'.repeat(32)}`,'fast2sms:old-sms-request']){
+  for(const id of [`VE${'1'.repeat(32)}`,'fast2sms:old-sms-request','fast2sms-whatsapp:wamid.old']){
     await f.db.query('UPDATE deletion_approvals SET provider_sid=$2 WHERE id=$1',[p.id,id]);
     assert.equal((await f.call('/api/requests/TEST-1',{method:'DELETE',approval:p.id})).status,403);
   }
@@ -168,19 +181,24 @@ test('SQL fence blocks destructive SQL outside an approved execution, while logo
   assert.doesNotThrow(()=>assertDeletionSql('DELETE FROM auth_sessions WHERE token=$1'));
 });
 
-test('Fast2SMS WhatsApp uses only the fixed owner phone and binds verification to the generated code',async()=>{
-  const calls=[];
-  const sms=createDeletionWhatsApp({env:{},readSettings:async()=>({providerApiKey:'test-secret',phoneNumberId:'111',businessAccountId:'222'}),fetchImpl:async(url,options)=>{
-    calls.push({url,fields:options.body?JSON.parse(options.body):null,headers:options.headers});
-    return {ok:true,json:async()=>options.method==='GET'?{data:[{name:'nerve_password_reset_otp',category:'AUTHENTICATION',status:'APPROVED',language:'en_US'}]}:{messaging_product:'whatsapp',messages:[{id:'wamid.fictional-send'}]}};
-  }});
-  assert.equal(await sms.configured(),true);
-  const delivery=await sms.send(),code=calls[1].fields.template.components[0].parameters[0].text;
-  assert.equal(calls[1].fields.to,DELETION_PHONE.slice(1));assert.equal(calls[1].fields.messaging_product,'whatsapp');
-  assert.equal(calls[1].fields.template.name,'nerve_password_reset_otp');assert.match(code,/^\d{6}$/);
-  assert.equal(calls[1].headers.Authorization,'test-secret');assert.ok(!JSON.stringify(delivery).includes(`"${code}"`));
-  assert.equal(await sms.check(delivery.id,code,delivery.otpHash),true);
-  assert.equal(await sms.check(delivery.id,'bad',delivery.otpHash),false);assert.equal(calls.length,2);
-  assert.equal(await sms.check(`VE${'1'.repeat(32)}`,code,delivery.otpHash),false);
-  await assert.rejects(createDeletionWhatsApp({env:{}}).send(),/configure/);
+test('only Super Admin can set three distinct linked approvers, replacing them cancels existing grants',async t=>{
+  const f=await fixture(t);
+  const url='/api/admin/deletion-approvers';
+  const save=(ids,token='owner')=>f.call(url,{method:'PUT',body:{ids},token});
+  assert.equal((await save(['1','2','3'],'other')).status,403);
+  assert.equal((await save(['1','2','2'])).status,400);
+  assert.equal((await save(['1','2'])).status,400);
+  assert.equal((await save(['1','2','99'])).status,400);
+  const preview=await f.preview();
+  assert.equal((await f.send(preview.id)).status,200);
+  assert.equal((await f.verify(preview.id)).status,200);
+  assert.equal((await save(['1','3','4'])).status,200);
+  const list=await f.call(url,{method:'GET'});
+  assert.deepEqual(list.data.selected,['1','3','4']);
+  assert.equal(list.data.users[0].chat,undefined);
+  assert.equal((await f.call('/api/requests/TEST-1',{method:'DELETE',approval:preview.id})).status,403);
+  await f.db.query("UPDATE telegram_user_links SET chat_id='1' WHERE login='user4'");
+  assert.equal((await save(['1','2','4'])).status,400);
+  await f.db.query('UPDATE master_records SET login_blocked=true WHERE id=2');
+  assert.equal((await save(['1','2','3'])).status,400);
 });
