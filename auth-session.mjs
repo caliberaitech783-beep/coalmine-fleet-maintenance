@@ -96,6 +96,26 @@ export function createSessionStore(pool, {
       return rows[0] || null;
     },
 
+    // The same rule for an MIS or HR sign-in (pulse-application-identity.mjs issueGrant), which is made with create()
+    // and names its device afterwards. No device ID: nothing is ended and nothing is recorded.
+    async claimDevice(token, details = {}) {
+      const deviceId = String(details.deviceId || '').trim();
+      if (!validSessionToken(token) || !deviceId) return 0;
+      const userAgent = String(details.userAgent || '');
+      await pool.query('UPDATE auth_sessions SET ip_address=$2, device_id=$3, user_agent=$4 WHERE token=$1',
+        [token, String(details.ipAddress || ''), deviceId, userAgent]);
+      const {rows} = await pool.query(`DELETE FROM user_current_sessions c USING auth_sessions s, auth_sessions mine
+        WHERE mine.token=$1::uuid AND s.session_public_id=c.session_id AND s.token<>mine.token
+          AND c.login=lower(trim(mine.login_name)) AND c.application=COALESCE(NULLIF(mine.permissions->>'application',''),'BDMS')
+          AND COALESCE(s.device_id,'')<>'' AND s.device_id<>$2
+          AND (COALESCE(s.user_agent,'') ~* $3) = ($4::text ~* $3)
+        RETURNING c.session_id, c.login, c.application`, [token, deviceId, MOBILE_AGENT, userAgent]);
+      if (rows.length) try { await pool.query(`INSERT INTO session_device_replacements(session_id,login,application,kind)
+        SELECT unnest($1::text[]),$2,$3,$4 ON CONFLICT(session_id) DO UPDATE SET replaced_at=NOW(),kind=EXCLUDED.kind`,
+        [rows.map(row => row.session_id), rows[0].login, rows[0].application, deviceKind(userAgent)]); } catch { /* the sign-in stands */ }
+      return rows.length;
+    },
+
     // For the device that was signed out: which kind of device took its place, and when. Null for any other ending.
     async replacedByNewDevice(token) {
       if (!validSessionToken(token)) return null;

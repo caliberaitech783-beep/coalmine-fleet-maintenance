@@ -439,7 +439,15 @@ const SECONDARY_LANGUAGE_KEY = "nerveCenterSecondaryLanguage";
 const SESSION_EXPIRED_PARAM = "session-expired";
 const LOGIN_LANDING_PAGE = "Dashboard";
 const DEVICE_ID_STORAGE_KEY = "nerveCenterDeviceId";
-const clientDeviceId = (() => {
+// HR Pulse and Pulse-II's /hr/ are other addresses and cannot read this browser's saved ID, so it is also kept in a
+// cookie of cmll.in: HR Pulse's own sign-in form names the same device (one computer and one mobile, 30 Dec 2026).
+const shareDeviceId = (id) => {
+  try {
+    if (id && /(^|\.)cmll\.in$/.test(window.location.hostname)) document.cookie = `caliber_device=${encodeURIComponent(id)}; Domain=.cmll.in; Path=/; Max-Age=31536000; Secure; SameSite=Lax`;
+  } catch { /* the ID still works on this address */ }
+  return id;
+};
+const clientDeviceId = shareDeviceId((() => {
   try {
     const saved = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
     if (saved) return saved;
@@ -452,7 +460,7 @@ const clientDeviceId = (() => {
   } catch {
     return "";
   }
-})();
+})());
 const clearStoredSession = (expiredToken) => {
   resetNavigation();
   authToken = "";

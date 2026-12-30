@@ -45,7 +45,10 @@ export function installCaliberOneSignIn(app,{pool,requireSession,identity,misRed
  async function openMis(pulseToken,session,{state,challenge,remember:rememberDevice=false}){
   const row=await userRow(session),profile=row&&identity.profile(row);
   if(!profile)return {status:403,error:'Your Pulse account is not enabled for MIS. Contact your administrator.'};
-  const {grant,token}=await identity.issueGrant(row,'MIS',profile,{remember:rememberDevice});
+  // One computer and one mobile (30 Dec 2026): the MIS sign-in is on the device of the Pulse sign-in that opens it.
+  let device=null;
+  try{const {rows}=await pool.query('SELECT device_id AS "deviceId",user_agent AS "userAgent",ip_address AS "ipAddress" FROM auth_sessions WHERE token=$1',[pulseToken]);if(rows[0]?.deviceId)device=rows[0];}catch{device=null;}
+  const {grant,token}=await identity.issueGrant(row,'MIS',profile,{remember:rememberDevice,device});
   await remember(pulseToken,'MIS',token);
   return {profile,token,redirectUrl:await misRedirectFor({state,challenge,grant,remember:rememberDevice})};
  }
