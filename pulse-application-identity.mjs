@@ -17,6 +17,19 @@ export function alwaysRemembered(login,env=process.env){
  return Boolean(wanted)&&String(env.ALWAYS_REMEMBER_LOGINS??'mohitchadda').split(/[,;\s]+/).map(x=>x.trim().toLowerCase()).includes(wanted);
 }
 const valid=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{43}$/.test(value);
+// One computer and one mobile (Director, 30 Dec 2026), for MIS and HR sign-ins too ("cover the direct MIS and HR
+// sign-ins too"). The device a sign-in request names: Pulse's own page sends its device ID as a header; HR Pulse's
+// sign-in form, on another address, sends it in the body with the browser's own words (inside Pulse-II the request is
+// passed on by Pulse-II's server, so the header would be that server's). Null when none is named: such a sign-in
+// stays under the count only.
+const DEVICE_ID=/^[A-Za-z0-9._:-]{8,80}$/;
+export function grantDevice(req){
+ const header=String(req?.headers?.['x-bdms-device-id']||'').trim(),body=typeof req?.body?.deviceId==='string'?req.body.deviceId.trim():'';
+ const deviceId=DEVICE_ID.test(header)?header:DEVICE_ID.test(body)?body:'';
+ if(!deviceId)return null;
+ const told=deviceId!==header&&typeof req.body?.userAgent==='string'?req.body.userAgent:'';
+ return {deviceId,userAgent:String(told||req.headers?.['user-agent']||'').slice(0,500),ipAddress:String(req.ip||'').slice(0,80)};
+}
 const hrOrigin='https://hrpulse.cmll.in';
 const hrTrialPermissions=user=>({hrAccountStatus:user.hrAccountStatus||'Active',hrTrialAssignments:normalizeHrTrialAssignments(user.hrTrialAssignments)});
 const version=(user,application,scope='full')=>digest(application==='HR'
@@ -53,10 +66,12 @@ export function installPulseApplicationIdentity(app,{pool,sessionStore}){
  // One place issues an application grant, whichever way the person proved who they are
  // (password, or a Telegram sign-in code). "Remember me" on the MIS sign-in page makes
  // the grant last REMEMBER_DAYS (40) instead of 7; the owner's MIS grant always does.
- async function issueGrant(row,application,profile,{remember=false,scope='full'}={}){
+ async function issueGrant(row,application,profile,{remember=false,scope='full',device=null}={}){
   const token=randomUUID(),grant=randomBytes(32).toString('base64url');
   const grantDays=application==='MIS'&&(remember===true||alwaysRemembered(profile?.login))?REMEMBER_DAYS:7;
   await sessionStore.create({token,...profile});
+  // This device takes the place of the login's other devices of its kind in this application. Never fails a sign-in.
+  if(device?.deviceId&&typeof sessionStore.claimDevice==='function')try{await sessionStore.claimDevice(token,device);}catch(error){console.error('The device rule could not be applied to a sign-in:',error.message);}
   await pool.query("INSERT INTO application_identity_grants(grant_hash,application,user_id,credential_version,session_token,expires_at) VALUES($1,$2,$3,$4,$5,NOW()+make_interval(days=>$6::int))",[digest(grant),application,row.id,version(row.record_data,application,scope),token,grantDays]);
   await pool.query('DELETE FROM application_identity_grants WHERE expires_at<=NOW()');
   return {grant,token};
@@ -105,7 +120,7 @@ export function installPulseApplicationIdentity(app,{pool,sessionStore}){
    if(!profile)return res.status(403).json({error:`Your Pulse account is not enabled for ${application}, is inactive, or requires its first password change. Contact your administrator.`});
    await pool.query('DELETE FROM application_login_attempts WHERE key=$1',[key]);
    await pool.query("DELETE FROM application_login_attempts WHERE created_at<NOW()-INTERVAL '20 minutes'");
-   const {grant,token}=await issueGrant(row,application,profile,{remember:req.body?.remember===true});
+   const {grant,token}=await issueGrant(row,application,profile,{remember:req.body?.remember===true,device:grantDevice(req)});
    req.audit={eventType:'Security',module:'Authentication',action:`${application} login`,actorLogin:profile.login,actorName:profile.name,actorRole:profile.assignedRole,targetType:'User account',targetReference:String(row.id),changedFields:[]};req.auditSessionToken=token;
    res.json({grant,profile});
   });
@@ -163,7 +178,7 @@ export function installPulseApplicationIdentity(app,{pool,sessionStore}){
    res.json({ok:true});
   });
  }
- return {handlers,hooks,issueGrant,attachPulseSessionGrant,profile:row=>pulseApplicationProfile(row,'MIS'),initialize:()=>pool.query(`CREATE TABLE IF NOT EXISTS application_identity_grants(grant_hash TEXT PRIMARY KEY,application TEXT NOT NULL,user_id BIGINT NOT NULL,credential_version TEXT NOT NULL,session_token UUID NOT NULL,expires_at TIMESTAMPTZ NOT NULL);CREATE INDEX IF NOT EXISTS application_identity_grants_expiry ON application_identity_grants(expires_at);CREATE TABLE IF NOT EXISTS application_login_attempts(key TEXT PRIMARY KEY,attempts INTEGER NOT NULL,created_at TIMESTAMPTZ NOT NULL);DO $grant_column$ BEGIN
+ return {handlers,hooks,issueGrant,grantDevice,attachPulseSessionGrant,profile:row=>pulseApplicationProfile(row,'MIS'),initialize:()=>pool.query(`CREATE TABLE IF NOT EXISTS application_identity_grants(grant_hash TEXT PRIMARY KEY,application TEXT NOT NULL,user_id BIGINT NOT NULL,credential_version TEXT NOT NULL,session_token UUID NOT NULL,expires_at TIMESTAMPTZ NOT NULL);CREATE INDEX IF NOT EXISTS application_identity_grants_expiry ON application_identity_grants(expires_at);CREATE TABLE IF NOT EXISTS application_login_attempts(key TEXT PRIMARY KEY,attempts INTEGER NOT NULL,created_at TIMESTAMPTZ NOT NULL);DO $grant_column$ BEGIN
  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='application_identity_grants'::regclass AND attname='pulse_session' AND NOT attisdropped) THEN
    SET LOCAL lock_timeout='2s';
    ALTER TABLE application_identity_grants ADD COLUMN IF NOT EXISTS pulse_session BOOLEAN NOT NULL DEFAULT false;

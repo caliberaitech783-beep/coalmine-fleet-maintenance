@@ -117,7 +117,7 @@ function installTelegramApprovalSignIn(app,{pool,identity,telegram,safe,valid,re
   const row=users[0],profile=row&&identity.profile(row);
   if(!profile)return res.status(403).json({error:'Your Pulse account is not enabled for MIS, is inactive, or requires its first password change. Contact your administrator.'});
   const remember=req.body?.remember===true;
-  const {grant,token}=await identity.issueGrant(row,'MIS',profile,{remember});
+  const {grant,token}=await identity.issueGrant(row,'MIS',profile,{remember,device:identity.grantDevice?.(req)});
   req.audit={eventType:'Security',module:'Authentication',action:'MIS login (Telegram approval)',actorLogin:profile.login,actorName:profile.name,actorRole:profile.assignedRole,targetType:'User account',targetReference:String(row.id),changedFields:[]};req.auditSessionToken=token;
   res.json({status:'approved',redirectUrl:await redirectFor({state,challenge,grant,remember})});
  }));
@@ -196,7 +196,7 @@ function installTelegramCodeSignIn(app,{pool,identity,telegram,safe,valid,redire
   const {rows:users}=await pool.query("SELECT id,record_data FROM master_records WHERE id=$1 AND master_name='Users & employees'",[pending.user_id]);
   const row=users[0],profile=row&&identity.profile(row);
   if(!profile)return res.status(403).json({error:'Your Pulse account is not enabled for MIS, is inactive, or requires its first password change. Contact your administrator.'});
-  const {grant,token}=await identity.issueGrant(row,'MIS',profile,{remember:req.body?.remember===true});
+  const {grant,token}=await identity.issueGrant(row,'MIS',profile,{remember:req.body?.remember===true,device:identity.grantDevice?.(req)});
   req.audit={eventType:'Security',module:'Authentication',action:'MIS login (Telegram code)',actorLogin:profile.login,actorName:profile.name,actorRole:profile.assignedRole,targetType:'User account',targetReference:String(row.id),changedFields:[]};req.auditSessionToken=token;
   res.json({redirectUrl:await redirectFor({state,challenge,grant,remember:req.body?.remember===true})});
  }));
