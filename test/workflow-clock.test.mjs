@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { indiaWorkflowDateTimeParts } from "../src/workflow-clock.mjs";
+import { indiaWorkflowDateTimeParts, synchronizeClock, serverNow, clockMismatch } from "../src/workflow-clock.mjs";
 
 test("workflow defaults use Indian date and second-accurate time across a day boundary", () => {
   assert.deepEqual(indiaWorkflowDateTimeParts(new Date("2026-09-08T20:14:37Z")), {date: "2026-09-09", time: "01:44:37"});
@@ -24,10 +24,21 @@ test("identical instants produce identical form fields on India, UTC and New Yor
 
 test("create, edit, close and MIS defaults use the shared clock without unlocking readonly times", () => {
   const source = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  assert.match(source, /const \{date: systemDate, time: systemTime\} = indiaWorkflowDateTimeParts\(openedAt\);/);
-  assert.match(source, /function requestStartParts\(start\) \{\s*return indiaWorkflowDateTimeParts\(start \|\| new Date\(\)\);/);
+  assert.match(source, /const instant = start \|\| serverNow\(\)/);
   assert.match(source, /function CloseRequestForm[\s\S]*?const now = requestStartParts\(""\);/);
-  assert.match(source, /function VerifyRequestForm[\s\S]*?const today = requestStartParts\(""\);/);
+  assert.match(source, /Recorded by the server on verification/);
   const clockSources = source.slice(source.indexOf("function requestStartParts("), source.indexOf("function MaintenanceRemarks("));
   assert.doesNotMatch(clockSources, /getHours|getDate|getMonth/);
+});
+
+test("manual clock jumps affect warnings only", () => {
+  const epoch = Date.parse("2026-12-29T18:29:59Z");
+  synchronizeClock(new Date(epoch).toISOString(), 100, 300);
+  const now = serverNow(1200);
+  assert.equal(now, epoch + 1000);
+  assert.equal(clockMismatch(now + 120000, now), false);
+  assert.equal(clockMismatch(now - 86400000, now), true);
+  assert.equal(clockMismatch(now + 86400000, now), true);
+  assert.equal(serverNow(2200), now + 1000);
+  assert.equal(clockMismatch(now, now), false);
 });

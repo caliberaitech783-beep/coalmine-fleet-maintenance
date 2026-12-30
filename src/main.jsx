@@ -5,7 +5,7 @@ import {lockBodyScroll} from './body-scroll-lock.mjs';
 import {buildClosureFollowupReport} from './closure-followup-report.mjs';
 import {categoryLabel,categoriesForRepairType,subCategoriesForCategory,requestCategoryLabel} from '../repair-classification.mjs';
 import RepairClassificationFieldsView,{classificationFromForm} from './repair-classification-fields.jsx';
-import {classificationActive,classificationError} from '../repair-classification.mjs';
+import {classificationActive as activeAt,classificationError} from '../repair-classification.mjs';
 import {ANNOUNCEMENT_VIDEO_MAX_BYTES,announcementVideoError} from '../announcement.mjs';
 import {fetchWithDeletionApproval} from './deletion-approval.jsx';
 import {equipmentVehicleFleetRecords,totalFleetCounts,totalFleetSelectionRows,totalFleetDetailRows,totalFleetOemChartRows,TOTAL_FLEET_DETAIL_COLUMNS} from "./total-fleet-model.mjs";
@@ -127,7 +127,7 @@ import {
 } from "./vehicle-repair-history.mjs";
 import { visibleInMisRequests, visibleInMisHistory } from "./mis-history.mjs";
 import { dashboardMisQueue, misQueueDate } from "./dashboard-mis-queue.mjs";
-import { indiaWorkflowDateTimeParts } from "./workflow-clock.mjs";
+import { indiaWorkflowDateTimeParts, serverNow, synchronizeClock, clockMismatch } from "./workflow-clock.mjs";
 import { watchVisibleMasterRefresh } from "./master-refresh.mjs";
 import { notifyRequestChange, watchRequestRefresh } from "./request-refresh.mjs";
 import {createFleetRetry} from "./fleet-retry.mjs";
@@ -639,12 +639,14 @@ function ThemeToggle({ theme, onToggle, className = "" }) {
 }
 function HeaderClock({ className = "" }) {
   // All pages share the same time-first presentation and live clock.
-  const [currentDateTime, setCurrentDateTime] = useState(() => new Date());
+  const [currentDateTime, setCurrentDateTime] = useState(null);
   useEffect(() => {
-    const updateClock = () => setCurrentDateTime(new Date());
+    const updateClock = () => setCurrentDateTime(serverNow() === null ? null : new Date(serverNow()));
+    updateClock();
     const timer = window.setInterval(updateClock, 1000);
     return () => window.clearInterval(timer);
   }, []);
+  if (!currentDateTime) return <span>Syncing IST…</span>;
   const date = formatDisplayDate(currentDateTime);
   const time = formatDisplayTime(currentDateTime);
   return (
@@ -6479,9 +6481,15 @@ function MaintenanceForm({ close, maintenanceUser = false, normal = false, onSub
   const [equipmentGroup, setEquipmentGroup] = useState(""),
     [equipmentId, setEquipmentId] = useState(""),
     [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [openedAt] = useState(() => new Date());
+  const [openedAt,setOpenedAt] = useState(() => serverNow());
+  useEffect(() => {
+    const refresh = () => setOpenedAt(serverNow());
+    const timer = setInterval(refresh, 30000);
+    window.addEventListener("clock-sync", refresh);
+    return () => { clearInterval(timer); window.removeEventListener("clock-sync", refresh); };
+  }, []);
   const hierarchyEnabled=classificationActive();
-  const {date: systemDate, time: systemTime} = indiaWorkflowDateTimeParts(openedAt);
+  const {date: requestDate, time: requestTime} = openedAt === null ? {date:"",time:""} : indiaWorkflowDateTimeParts(new Date(openedAt));
   const locationEquipmentRecords = recordsForSite(equipmentRecords, assignedLocation),
     equipmentGroups = requestEquipmentGroupOptions(locationEquipmentRecords),
     groupRecords = requestEquipmentRecordsForGroup(locationEquipmentRecords, equipmentGroup),
@@ -6489,8 +6497,6 @@ function MaintenanceForm({ close, maintenanceUser = false, normal = false, onSub
     equipmentDetails = requestEquipmentCreationDetails(v || {}),
     door = equipmentDetails.door,
     currentLocation = equipmentDetails.site || (displaySiteSelection(assignedLocation).length === 1 ? assignedLocation : "");
-  const [requestTime, setRequestTime] = useState(systemTime);
-  const [requestDate, setRequestDate] = useState(systemDate);
   const [driverLookup, setDriverLookup] = useState({status: "idle", name: "", source: ""});
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -6611,7 +6617,7 @@ function MaintenanceForm({ close, maintenanceUser = false, normal = false, onSub
       meterType = requestEquipmentMeterType(v || {});
     const request = {
         existingReason, existingReference: duplicateConflict?.existingReference,
-        ref: "REQ-" + Date.now(),
+        ref: "REQ-" + crypto.getRandomValues(new Uint32Array(2)).join("-"),
         equipment: equipmentDetails.equipment,
         equipmentGroup: equipmentGroup === 'LMV' ? 'LMV' : equipmentDetails.group || equipmentGroup,
         door: equipmentDetails.door,
@@ -6622,7 +6628,7 @@ function MaintenanceForm({ close, maintenanceUser = false, normal = false, onSub
         complaint: fd.get("complaint"),
         complaintAudio: fd.get("complaintAudio"),
         complaintLanguage: fd.get("complaintLanguage"),
-        start: fd.get("date") + " · " + fd.get("time"),
+        // The database assigns the start time and shift on submission.
         hours: "—",
         status: "Open",
         owner: "Mobile User",
@@ -6725,7 +6731,7 @@ function MaintenanceForm({ close, maintenanceUser = false, normal = false, onSub
               {!repairTypeRecords.some(record => /^others?$/i.test(String(record.repairType || "").trim())) && <option value="Other">Other</option>}
             </select>
           </label>
-          <BreakdownSubCategorySelect key={selectedCategory} category={selectedCategory} required={requestRequiresSubCategory()} />
+          <BreakdownSubCategorySelect key={selectedCategory} category={selectedCategory} required={requestRequiresSubCategory(new Date(openedAt ?? 0))} />
           </>}
           <div>
             <EquipmentCombobox key={`${assignedLocation}|${equipmentGroup}`} records={groupRecords}
@@ -6737,7 +6743,7 @@ function MaintenanceForm({ close, maintenanceUser = false, normal = false, onSub
             <input type="hidden" name="door" value={v ? equipmentDetails.door : ""} />
           </div>
           <label>
-            Date *<DateInput name="date" value={requestDate} readOnly aria-readonly="true" />
+            Server date (IST)<DateInput name="date" value={requestDate} readOnly aria-readonly="true" />
           </label>
           {!normal && (
             <label>
@@ -6746,7 +6752,7 @@ function MaintenanceForm({ close, maintenanceUser = false, normal = false, onSub
             </label>
           )}
           <label>
-            Time (12-hour with seconds)
+            Server time (IST) · Recorded on submission
             <input name="time" type="hidden" value={requestTime} />
             <input
               type="text"
@@ -10545,7 +10551,8 @@ function Modal({ title, close, children, className = "", overlayClassName = "", 
   );
 }
 function requestStartParts(start) {
-  return indiaWorkflowDateTimeParts(start || new Date());
+  const instant = start || serverNow();
+  return instant === null ? {date:"",time:""} : indiaWorkflowDateTimeParts(start || new Date(instant));
 }
 
 function MaintenanceRemarks({ remarks = [], category = "" }) {
@@ -10556,8 +10563,9 @@ function MaintenanceRemarks({ remarks = [], category = "" }) {
 function DailyRemarkForm({ request, close, onSave }) {
   const displayDate = (value) => typeof formatDisplayDate === "function" ? formatDisplayDate(value) : new Date(value).toLocaleDateString("en-GB").replaceAll("/", "-");
   const previous=[...(request.dailyRemarks||[])].sort((a,b)=>String(a.createdAt||"").localeCompare(String(b.createdAt||"")));
-  const today=displayDate(new Date());
-  const todayKey=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  const instant=serverNow();
+  const today=instant===null?"Server date on submission":displayDate(new Date(instant));
+  const todayKey=instant===null?null:indiaWorkflowDateTimeParts(new Date(instant)).date;
   const todayRemark=previous.filter((item)=>String(item.createdAt||"").slice(0,10)===todayKey).at(-1);
   const history=todayRemark?previous.filter((item)=>item!==todayRemark):previous;
   const [delayedReasonRecords]=useMasterRecords("Delayed Reason");
@@ -11049,7 +11057,7 @@ function CloseRequestForm({ request, linkedRequests = [], equipmentRecords = [],
         const closingMeterFile = tripCardFile ? await readMeterEvidence(tripCardFile) : "";
         const openingMeterReadings = meterReadingsFromForm(form, request, "opening", equipmentRecords);
         const closingMeterReadings = meterReadingsFromForm(form, request, "closing", equipmentRecords);
-        await onSave({classification: request.classification?.version===1 ? classificationFromForm(form) : undefined,...(addonDraft.current?{addonRequest:addonDraft.current}:{}),subCategory: String(form.get("subCategory") || "").trim(), closingDate: form.get("closingDate"), closingTime: form.get("closingTime"), correctionReason: String(form.get("correctionReason") || "").trim(), turnaroundTime, maintenanceWork: form.get("maintenanceWork"), maintenanceAudio: form.get("maintenanceAudio"), maintenanceWorkLanguage: form.get("maintenanceWorkLanguage"), resolvedIssues:(form.getAll?.("resolvedIssues") || []).map(Number), ...(linkedTickets.length>1 ? {targetReferences,resolvedIssuesByReference:Object.fromEntries(linkedTickets.filter(row=>targetReferences.includes(row.ref)).map(row=>[row.ref,status==="Closed" ? (row.issues||[]).map((_,index)=>index) : row.ref===request.ref ? (form.getAll?.("resolvedIssues")||[]).map(Number) : (row.issues||[]).flatMap((issue,index)=>issue.resolved?[index]:[])]))} : {}), status, ideal: addonDraft.current?false:ideal, idleReason: !addonDraft.current && ideal ? idleReason : "", delayedReason: storedDelayedReason, meterType, openingMeterReadings, openingMeterReading: openingMeterReadings[meterType] || "", closingMeterReadings, closingMeterReading: closingMeterReadings[meterType] || "", closingMeterFile, closingMeterFileName: tripCardFile?.name || ""});
+        await onSave({classification: request.classification?.version===1 ? classificationFromForm(form) : undefined,...(addonDraft.current?{addonRequest:addonDraft.current}:{}),subCategory: String(form.get("subCategory") || "").trim(), correctionReason: String(form.get("correctionReason") || "").trim(), turnaroundTime, maintenanceWork: form.get("maintenanceWork"), maintenanceAudio: form.get("maintenanceAudio"), maintenanceWorkLanguage: form.get("maintenanceWorkLanguage"), resolvedIssues:(form.getAll?.("resolvedIssues") || []).map(Number), ...(linkedTickets.length>1 ? {targetReferences,resolvedIssuesByReference:Object.fromEntries(linkedTickets.filter(row=>targetReferences.includes(row.ref)).map(row=>[row.ref,status==="Closed" ? (row.issues||[]).map((_,index)=>index) : row.ref===request.ref ? (form.getAll?.("resolvedIssues")||[]).map(Number) : (row.issues||[]).flatMap((issue,index)=>issue.resolved?[index]:[])]))} : {}), status, ideal: addonDraft.current?false:ideal, idleReason: !addonDraft.current && ideal ? idleReason : "", delayedReason: storedDelayedReason, meterType, openingMeterReadings, openingMeterReading: openingMeterReadings[meterType] || "", closingMeterReadings, closingMeterReading: closingMeterReadings[meterType] || "", closingMeterFile, closingMeterFileName: tripCardFile?.name || ""});
         finishSubmission({ok: true});
       } catch (error) { setFormError(error?.message || "Could not save the maintenance update. Please try again."); if(addonDraft.current){setAddonEditing(true);setAddonPrompt(true);} }
       finally { finishSubmission(); submitLock.current = false; setSubmitting(false); }
@@ -11074,8 +11082,8 @@ function CloseRequestForm({ request, linkedRequests = [], equipmentRecords = [],
         <MeterReadingFields request={request} stage="opening" equipmentRecords={equipmentRecords} missingOnly required={requireMeters} />
         <MeterReadingFields request={request} stage="closing" equipmentRecords={equipmentRecords} required={requireMeters} />
         <label className="full">Trip card upload <small>Optional</small><input name="closingMeterFile" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event) => setTripCardFile(event.target.files?.[0] || null)} /><button type="button" className="camera-upload-button" onClick={(event)=>{event.preventDefault();capturePhotoForInput(event.currentTarget.previousElementSibling);}}>Take photo</button><small>{tripCardFile ? `${tripCardFile.name} · ${(tripCardFile.size / 1024 / 1024).toFixed(1)} MB` : request.closingMeterFileUploaded ? "Existing trip card saved · choose a file only to replace it." : "Images compressed to 100 KB maximum · PDF maximum 5 MB"}</small></label>
-        <label>Closing date *<DateInput name="closingDate" required value={closingDate} readOnly aria-readonly="true" /></label>
-        <label>Closing time (12-hour with seconds) *<input name="closingTime" type="hidden" value={time} /><input value={displayTime(time)} readOnly aria-readonly="true" /></label>
+        <label>Server date (IST)<DateInput name="closingDate" value={closingDate} readOnly aria-readonly="true" /></label>
+        <label>Closing time (IST) · Recorded on submission<input name="closingTime" type="hidden" value={time} /><input value={displayTime(time)} readOnly aria-readonly="true" /></label>
         {request.closedAt && <label className="full">Reason for correcting the recorded closing time *<textarea name="correctionReason" required maxLength={500} /><small>This active entry already has a closing time: {displayDateTime(request.closedAt)}. The original and replacement will be retained.</small></label>}
         <label>Turn around time (TAT)<input value={turnaroundTime} readOnly /></label>
       {request.issues?.length>0 && <fieldset className="full"><legend>Outstanding issues — mark fixed issues</legend>{request.issues.map((issue,index)=><label key={index}><input type="checkbox" name="resolvedIssues" value={index} defaultChecked={issue.resolved} disabled={issue.resolved} />{issue.reason}{issue.resolved?" (fixed)":""}</label>)}</fieldset>}
@@ -11174,7 +11182,6 @@ function VerifyRequestForm({ request, equipmentRecords = [], close, onSave }) {
     return `${match[3]}-${match[2]}-${match[1].slice(-2)} ${hour % 12 || 12}:${match[5]}:${match[6] || "00"} ${hour >= 12 ? "PM" : "AM"}`;
   };
   const [formError,setFormError] = useState("");
-  const today = requestStartParts("");
   const [firstTripDone] = useState(true);
   const [tripCardFile, setTripCardFile] = useState(null);
   const [tripCardPreview, setTripCardPreview] = useState("");
@@ -11203,7 +11210,7 @@ function VerifyRequestForm({ request, equipmentRecords = [], close, onSave }) {
         // The master can classify a tipper as Equipment (HMR), while the saved
         // request uses KMR. Keep the legacy scalar tied to the server's type.
         const meterType = ["HMR", "KMR"].includes(request.meterType) ? request.meterType : "HMR";
-        await onSave({firstTripDone, firstTripDate: form.get("firstTripDate"), firstTripTime: form.get("firstTripTime"), correctionReason: String(form.get("correctionReason") || "").trim(), firstTripRemark: String(form.get("firstTripRemark") || "").trim(), firstTripCardImage, closingMeterReadings, closingMeterReading: closingMeterReadings[meterType] || ""});
+        await onSave({firstTripDone, correctionReason: String(form.get("correctionReason") || "").trim(), firstTripRemark: String(form.get("firstTripRemark") || "").trim(), firstTripCardImage, closingMeterReadings, closingMeterReading: closingMeterReadings[meterType] || ""});
         finishSubmission({ok: true});
       } catch (error) {
         setFormError(error?.message || "Could not verify this request. Please try again.");
@@ -11226,8 +11233,7 @@ function VerifyRequestForm({ request, equipmentRecords = [], close, onSave }) {
       <label className="first-trip-check"><input type="checkbox" checked={firstTripDone} readOnly disabled /> First trip done by MIS</label>
       <div className="formgrid">
         {firstTripDone && <>
-          <label>First trip date *<DateInput name="firstTripDate" required defaultValue={today.date} /><small>Enter the actual trip date. It must not be earlier than closure or in the future.</small></label>
-          <label>First trip time (12-hour with seconds) *<TwelveHourTimeInput name="firstTripTime" includeSeconds required defaultValue={today.time} /></label>
+          <label className="full">First trip time (IST)<input readOnly value="Recorded by the server on verification" /></label>
         </>}
         <MeterReadingFields request={request} stage="closing" equipmentRecords={equipmentRecords} required />
         {request.firstTripAt && <label className="full">Reason for correcting the recorded first-trip time *<textarea name="correctionReason" required maxLength={500} /><small>This unverified entry already has a first-trip time: {request.firstTripAt}. Any replacement or removal will retain the original value.</small></label>}
@@ -11253,7 +11259,6 @@ function VerifyRequestForm({ request, equipmentRecords = [], close, onSave }) {
 
 function ProductionFirstTripForm({ request, close, onSave }) {
   const displayDateTime = (value) => typeof formatDisplayDateTime === "function" ? formatDisplayDateTime(value) : String(value || "—");
-  const today = requestStartParts("");
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
@@ -11270,8 +11275,6 @@ function ProductionFirstTripForm({ request, close, onSave }) {
       setSubmitting(true);
       try {
         await onSave({
-          firstTripDate: form.get("firstTripDate"),
-          firstTripTime: form.get("firstTripTime"),
           productionFirstTripRemark: remark,
         });
       } catch (error) {
@@ -11290,8 +11293,7 @@ function ProductionFirstTripForm({ request, close, onSave }) {
         <div><span>Maintenance closed by</span><b>{request.closedBy || "—"}</b></div>
       </div>
       <div className="formgrid">
-        <label>Production first-trip date *<DateInput name="firstTripDate" required defaultValue={today.date} /><small>Enter when the vehicle/equipment actually started work after Maintenance made it on road.</small></label>
-        <label>Production first-trip time (12-hour with seconds) *<TwelveHourTimeInput name="firstTripTime" includeSeconds required defaultValue={today.time} /></label>
+        <label className="full">Production first-trip time (IST)<input readOnly value="Recorded by the server on submission" /></label>
         <label className="full">Production first-trip note *<textarea name="productionFirstTripRemark" required maxLength={1000} placeholder="Example: Vehicle started loading work / first dispatch started / no driver assigned but unit received." /></label>
       </div>
       {formError && <p role="alert" className="hierarchy-save-error">{formError}</p>}
@@ -13153,9 +13155,57 @@ function SiteUpdateCountdown() {
   </div>;
 }
 
+function classificationActive() {
+  return activeAt(serverNow() ?? 0);
+}
+
+function ServerClockWarning() {
+  const [warning,setWarning] = useState(false);
+  const [dismissed,setDismissed] = useState(false);
+  useEffect(() => {
+    let pending = false, disposed = false;
+    const check = () => {
+      const mismatch = clockMismatch();
+      setWarning(mismatch);
+      if (!mismatch) setDismissed(false);
+    };
+    async function sync() {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const sent = performance.now();
+        const response = await fetch("/api/server-time", {cache:"no-store",signal:AbortSignal.timeout(10000)});
+        if (!response.ok || disposed) return;
+        const {databaseTime} = await response.json();
+        synchronizeClock(databaseTime, sent, performance.now());
+        check();
+        window.dispatchEvent(new Event("clock-sync"));
+      } catch {
+        // The write endpoint always assigns database time, even without a preview.
+      } finally { pending = false; }
+    }
+    sync();
+    const poll = setInterval(sync, 60000);
+    const watch = setInterval(check, 1000);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("online", sync);
+    document.addEventListener("submit", check, true);
+    return () => {
+      disposed = true;
+      clearInterval(poll);
+      clearInterval(watch);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("online", sync);
+      document.removeEventListener("submit", check, true);
+    };
+  }, []);
+  return warning && !dismissed && <div role="status" className="clock-warning"><button type="button" aria-label="Dismiss clock warning" onClick={() => setDismissed(true)}>×</button>Your device clock differs from server time by over 2 minutes. You can continue. Entries use server time (IST).</div>;
+}
+
 createRoot(document.getElementById("root")).render(
   <ApplicationErrorBoundary>
     {!isDieselLogin(window.location.search) && <SiteUpdateCountdown />}
+    <ServerClockWarning />
     <App />
   </ApplicationErrorBoundary>,
 );

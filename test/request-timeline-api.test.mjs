@@ -218,13 +218,13 @@ test('MIS writes KMR to KMR without overwriting HMR and rejects swapped readings
   assert.equal(invalid.queries.some(q=>q.sql.startsWith('UPDATE')),false);
 });
 
-test('valid close and MIS first-trip capture keep actual event time separate from server recorded time',async()=>{
+test('closure and MIS first-trip use database time despite submitted times',async()=>{
   const close=harness('close');assert.equal((await close.call()).status,200);
-  assert.equal(close.audits[0][0].event,'closedAt');assert.equal(close.audits[0][0].newValue,'2026-09-08T11:30:00.000Z');assert.equal(close.audits[0][0].recordedAt,now.toISOString());assert.equal(close.audits[0][0].source,'user');
+  assert.equal(close.audits[0][0].event,'closedAt');assert.equal(close.audits[0][0].newValue,now.toISOString());assert.equal(close.audits[0][0].recordedAt,now.toISOString());assert.equal(close.audits[0][0].source,'system');
   const verify=harness('verify',{row:{...active,status:'Closed',closedAt:new Date('2026-09-08T10:00:00Z')}});
   assert.equal((await verify.call()).status,200);
-  assert.deepEqual(verify.audits[0].map(row=>[row.event,row.source]),[['firstTripAt','user'],['verifiedAt','system']]);
-  assert.ok(new Date(verify.audits[0][0].newValue)<new Date(verify.audits[0][1].newValue));
+  assert.deepEqual(verify.audits[0].map(row=>[row.event,row.source]),[['firstTripAt','system'],['verifiedAt','system']]);
+  assert.equal(verify.audits[0][0].newValue,now.toISOString());
 });
 
 test('MIS verification does not wait for Production first-trip entry but needs MIS first-trip confirmation',async()=>{
@@ -238,11 +238,11 @@ test('MIS verification does not wait for Production first-trip entry but needs M
   assert.equal(withoutMisTrip.queries.some(row=>row.sql.startsWith('UPDATE')),false);
 });
 
-test('MIS first trip cannot precede closure or lie in the future, and failure cannot save verification',async()=>{
+test('MIS ignores both early and future client clock values',async()=>{
   for(const firstTripTime of ['14:00:00','18:00:00']){
     const app=harness('verify',{row:{...active,status:'Closed',closedAt:new Date('2026-09-08T10:00:00Z')}});
-    const result=await app.call({firstTripTime});assert.equal(result.status,400);assert.equal(result.body.code,'INVALID_REQUEST_TIMELINE');
-    assert.equal(app.saved.verifiedAt,null);assert.equal(app.audits.length,0);assert.equal(app.queries.some(row=>row.sql.startsWith('UPDATE')),false);
+    const result=await app.call({firstTripTime});assert.equal(result.status,200);
+    assert.equal(app.audits[0][0].newValue,now.toISOString());
   }
 });
 

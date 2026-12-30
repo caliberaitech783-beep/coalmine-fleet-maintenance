@@ -45,7 +45,7 @@ test('it is a Masters sub menu that administrators can add to, edit and delete, 
 
 test('request forms load the mapped master and new requests require selection from the cutoff',()=>{
   assert.match(client,/useMasterRecords\("Breakdown Sub-Category"\)/);
-  assert.match(client,/<BreakdownSubCategorySelect key={selectedCategory} category={selectedCategory} required={requestRequiresSubCategory\(\)} \/>/);
+  assert.match(client,/<BreakdownSubCategorySelect key={selectedCategory} category={selectedCategory} required={requestRequiresSubCategory\(new Date\(openedAt \?\? 0\)\)} \/>/);
   assert.match(client,/<BreakdownSubCategorySelect key={editCategory}[^\n]+ required \/>/);
   assert.match(server,/sub_category=\$15/);
 });

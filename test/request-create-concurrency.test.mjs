@@ -52,6 +52,7 @@ function harness({initial=[],legacyReadBarrier=false,failInsert=false}={}){
       if(!client&&legacyReadBarrier){if(++reads===2)releaseReads();await bothReads;}
       return {rows:rows.slice(0,1)};
     }
+    if(sql.includes('NOW() AS "startedAt"'))return {rows:[{startedAt:new Date("2026-09-08T08:30:00Z")}]};
     if(sql.includes("master_name='Shift Master'")||sql.startsWith('UPDATE maintenance_requests SET request_shift'))return {rows:[]};
     assert.ok(sql.startsWith('INSERT INTO maintenance_requests'),`Unexpected query ${sql}`);
     if(failInsert)throw Error('Simulated database insert failure');

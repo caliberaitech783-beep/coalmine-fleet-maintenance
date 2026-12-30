@@ -18,7 +18,7 @@ test('all editable time-of-day surfaces use shared 12-hour controls',()=>{
   assert.doesNotMatch(main,/type="time"|datetime-local|TIME_24H_PATTERN/);
   assert.doesNotMatch(whatsApp,/type="time"/);
   assert.doesNotMatch(corrections,/datetime-local/);
-  assert.match(main,/TwelveHourTimeInput name="firstTripTime" includeSeconds required/g);
+  assert.doesNotMatch(main,/name="firstTripTime"/);
   assert.match(main,/TwelveHourDateTimeInput value=\{reportZipFrom\}/);
   assert.match(whatsApp,/TwelveHourTimeInput/);
   assert.match(corrections,/TwelveHourDateTimeInput/);

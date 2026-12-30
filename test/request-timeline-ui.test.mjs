@@ -388,13 +388,11 @@ for (const name of ["RequestEditForm", "CloseRequestForm"]) test(`${name} retain
   assert.equal(button(app.render(), "Cancel").props.disabled, false);
 });
 
-test("MIS first-trip time field uses the shared 12-hour control and is mandatory", () => {
-  assert.match(main, /TwelveHourTimeInput name="firstTripTime" includeSeconds required/);
+test("MIS first-trip time is recorded by the server", () => {
+  assert.doesNotMatch(main, /name="firstTripTime"/);
   const app = harness("VerifyRequestForm");
   let tree = app.render({request: {...request, meterType: "HMR"}, close() {}, onSave: async () => {}});
-  assert.equal(field(tree, "firstTripTime").props.includeSeconds, true);
-  assert.equal(field(tree, "firstTripTime").props.required, true);
-  assert.equal(field(tree, "firstTripDate").props.required, true);
+  assert.match(text(tree), /First trip time/);
   assert.equal(all(tree, node => node.type === "input" && node.props.type === "checkbox")[0].props.checked, true);
 });
 
@@ -411,7 +409,7 @@ test("MIS verification attachment validation and API rejection remain inline and
   tree = app.render();
   await submit(tree, {firstTripDate: "2026-09-08", firstTripTime: "10:00:00", closingMeterReading: "10"});
   assert.match(alerts(app.render()), /First trip cannot be before closure/);
-  assert.ok(field(app.render(), "firstTripDate"));
+  assert.ok(field(app.render(), "firstTripCardImage"));
   assert.equal(all(app.render(), node => node.type === "input" && node.props.type === "checkbox")[0].props.checked, true);
   assert.equal(button(app.render(), "Cancel").props.disabled, false);
 });

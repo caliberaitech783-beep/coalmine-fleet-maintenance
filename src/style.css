@@ -415,3 +415,31 @@ th.report-wrap-header .sort-header>span{white-space:normal;overflow-wrap:break-w
 .filter-eye-cue{flex-shrink:0;animation:filter-eye-blink 1.1s ease-in-out infinite}
 @keyframes filter-eye-blink{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.2;transform:scale(.85)}}
 .hr-trial-access>p{margin:0 0 10px;color:#61718f;font-size:10px}.hr-trial-assignment{display:grid;grid-template-columns:minmax(160px,.7fr) minmax(240px,1.3fr);gap:10px;margin:10px 0;padding:12px;border:1px solid #d8e1f1;border-radius:10px;background:#fff}.hr-trial-assignment>fieldset{grid-row:span 2;margin:0}.hr-trial-assignment>fieldset label{display:inline-flex;margin:3px 12px 3px 0}.hr-trial-assignment>button{justify-self:start}.hr-trial-access>small{display:block;margin-top:8px;color:#71809d}
+
+.clock-warning {
+  position: fixed;
+  z-index: 2147483646;
+  top: max(6px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(90vw, 540px);
+  padding: 8px 12px;
+  border: 1px solid #d49730;
+  border-radius: 8px;
+  background: #fff4cd;
+  color: #593800;
+  font: 600 13px/1.35 system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+
+.clock-warning button {
+  pointer-events: auto;
+  float: right;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 20px;
+  cursor: pointer;
+}

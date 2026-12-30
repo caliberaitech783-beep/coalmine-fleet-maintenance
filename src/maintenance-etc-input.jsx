@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
 import './maintenance-etc-input.css';
+import {serverNow} from './workflow-clock.mjs';
 import DateInput from "./date-input.mjs";
 
 const INDIA_OFFSET_MS = 330 * 60_000;
@@ -48,7 +49,7 @@ export function etcMinuteDisabled(parts, minute, minimum) {
   return isEtcBackdated(etcValue({...parts, minute}), minimum);
 }
 
-export default function MaintenanceEtcInput({value, displayValue = value, onChange, changeUsed = false, now = Date.now()}) {
+export default function MaintenanceEtcInput({value, displayValue = value, onChange, changeUsed = false, now = serverNow() ?? 0}) {
   const initialValue = String(value || '').slice(0, 16);
   const initialDisplayValue = String(displayValue || value || '').replace(' ', 'T').slice(0, 16);
   const initialMinimum = etcMinimum(now);

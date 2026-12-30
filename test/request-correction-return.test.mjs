@@ -27,7 +27,7 @@ test('returned resubmission rejects the same invalid timeline, allows valid repa
 
 const applySource=server.slice(server.indexOf("  app.patch('/api/request-corrections/:id/apply'"),server.indexOf('\n}\n\nasync function recordRequestTimeline'));
 async function apply({invalid=true,stale=false,dbFailure=false,lateFailure=false}={}){
-  const correction={...returned,status:STATUS.APPROVED,requestReference:'REQ-7',reason:'Correct closure timestamp',originalValues:{closedAt:'2026-09-12 08:00'},proposedChanges:{closedAt:invalid?'2026-09-10 09:00':'2026-09-11 09:00'}};
+  const correction={...returned,status:STATUS.APPROVED,requestReference:'REQ-7',reason:'Correct closure timestamp',originalValues:{closedAt:'2026-09-12 08:00'},proposedChanges:invalid?{closedAt:'2026-09-10 09:00'}:{expectedCompletionAt:'2027-09-11 09:00'},correctionType:invalid?'onRoad':'maintenanceAcceptance'};
   const before={start:'2026-09-11 07:00',closedAt:'2026-09-12 08:00',timelineRecordedAt:'2026-09-27 10:00'};
   const calls=[],notifications=[];let handler,error,response,status=200,released=false;
   const client={async query(sql,args){calls.push({sql,args});
@@ -51,7 +51,7 @@ test('invalid application persists error and returns only to the original reques
   assert.equal(result.error,undefined);
   assert.equal(result.status,409);
   assert.equal(result.response.returned,true);
-  assert.match(result.response.error,/cannot be before production/);
+  assert.match(result.response.error,/cannot be changed/);
   assert.equal(result.calls.some(call=>call.sql.startsWith('UPDATE maintenance_requests')),false);
   const update=result.calls.find(call=>call.sql.startsWith('UPDATE request_corrections'));
   assert.equal(update.args[0],STATUS.RETURNED);
@@ -100,7 +100,7 @@ test('Admin rejects only approved corrections and cannot revert a case without a
 
 test('editing returned cases reuses the same ID, resets PM approval and cannot save an invalid timeline',async()=>{
   const source=server.slice(server.indexOf('async function managePendingCorrection'),server.indexOf("  app.patch('/api/request-corrections/:id',"));
-  async function run({closedAt='2026-09-11 09:00',method='PATCH',login='owner'}={}){
+  async function run({closedAt,method='PATCH',login='owner'}={}){
     const old={...returned,requestReference:'REQ-7',site:'Site A',applyError:'Invalid closure',reason:'Old correction reason',originalValues:{closedAt:'2026-09-12 08:00'},proposedChanges:{closedAt:'2026-09-10 09:00'}};
     const current={start:'2026-09-11 07:00',closedAt:'2026-09-12 08:00',timelineRecordedAt:'2026-09-27 10:00'};
     const calls=[],notifications=[];let error,result;
@@ -111,7 +111,7 @@ test('editing returned cases reuses the same ID, resets PM approval and cannot s
     },release(){}};
     const bindings={pool:{connect:async()=>client},requestCorrectionAccessContext:async()=>({login}),requestCorrectionProjection:'fixture',requestCorrectionSourceProjection:'fixture',...policy,...returns,reportScopeIncludesSite:()=>false,correctionBreakdownTypes:async()=>[],correctionProjectManagerLogins:async()=>['pm'],addTicketNotificationsBestEffort:async(...args)=>notifications.push(args)};
     const handler=new Function(...Object.keys(bindings),source+';return managePendingCorrection;')(...Object.values(bindings));
-    await handler({params:{id:'7'},method,session:{login},body:{reason:'Corrected closure timestamp',proposedChanges:{closedAt}}},{json(value){result=value;}},problem=>{error=problem;});
+    await handler({params:{id:'7'},method,session:{login},body:{reason:'Corrected closure timestamp',proposedChanges:closedAt?{closedAt}:{maintenanceWork:'Replaced broken belt'}}},{json(value){result=value;}},problem=>{error=problem;});
     return {calls,notifications,error,result};
   }
   const valid=await run();
@@ -122,7 +122,7 @@ test('editing returned cases reuses the same ID, resets PM approval and cannot s
   assert.match(valid.calls.find(call=>call.sql.startsWith('UPDATE')).sql,/reviewed_at=NULL/);
   assert.deepEqual(valid.notifications[0][1],['pm']);
   const invalid=await run({closedAt:'2026-09-10 09:00'});
-  assert.match(invalid.error.message,/cannot be before/);
+  assert.match(invalid.error.message,/cannot be changed/);
   assert.equal(invalid.calls.some(call=>call.sql.startsWith('UPDATE')),false);
   assert.equal((await run({method:'DELETE'})).result.status,STATUS.DELETED);
   assert.equal((await run({method:'DELETE',login:'other'})).error.status,403);

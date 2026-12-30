@@ -26,6 +26,7 @@ function createRoute({ conflict = null, insertError, reports = async () => {}, n
   let handler, status, body, inserts = 0;
   const followups = [], errors = [], logs = [];
   const pool = { query: async sql => {
+    if(sql.includes('NOW() AS "startedAt"'))return {rows:[{startedAt:new Date("2026-09-08T08:30:00Z")}]};
     if(sql.includes("master_name='Shift Master'")||sql.startsWith('UPDATE maintenance_requests SET request_shift'))return {rows:[]};
     assert.match(sql, /INSERT INTO maintenance_requests/);
     if (insertError) throw insertError;

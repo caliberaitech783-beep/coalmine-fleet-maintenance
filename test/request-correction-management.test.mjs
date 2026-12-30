@@ -57,13 +57,13 @@ test('pending correction endpoints lock the row, validate edits and retain delet
 test('management handler commits valid changes and rolls back denied or invalid operations',async()=>{
   const server=await readFile(new URL('../server.mjs',import.meta.url),'utf8');
   const source=server.slice(server.indexOf('async function managePendingCorrection'),server.indexOf("  app.patch('/api/request-corrections/:id',"));
-  const {normalizeRequestCorrectionChanges,requestCorrectionChangedFields}=await import('../request-correction-policy.mjs');
+  const {assertCorrectableTimes,normalizeRequestCorrectionChanges,requestCorrectionChangedFields}=await import('../request-correction-policy.mjs');
   async function run({method='PATCH',context=owner,status=STATUS.PENDING,body={reason:'Correcting an entry mistake',proposedChanges:{closedBy:'Correct name'}}}={}){
     const before={...record,id:1,status,site:'Site A',requestReference:'REQ-1',originalValues:{closedBy:'Original name'},proposedChanges:{closedBy:'Wrong name'},reason:'Original correction reason'};
     const queries=[];let saved,released=false,error;
     const client={async query(sql,args){queries.push({sql,args});if(sql.startsWith('SELECT'))return {rows:[before]};if(sql.startsWith('UPDATE')){saved={...before,...(method==='DELETE'?{status:args[0]}:{proposedChanges:JSON.parse(args[0]),reason:args[1]})};return {rows:[saved]}}return {rows:[]}},release(){released=true}};
-    const handler=new Function('pool','requestCorrectionAccessContext','requestCorrectionProjection','canManagePendingCorrection','canDeletePendingCorrection','reportScopeIncludesSite','REQUEST_CORRECTION_STATUS','normalizeRequestCorrectionChanges','correctionBreakdownTypes','requestCorrectionChangedFields',`${source}; return managePendingCorrection;`)(
-      {connect:async()=>client},async()=>context,'fixture',canManagePendingCorrection,canDeletePendingCorrection,()=>context.inScope,STATUS,normalizeRequestCorrectionChanges,async()=>[],requestCorrectionChangedFields);
+    const handler=new Function('assertCorrectableTimes','pool','requestCorrectionAccessContext','requestCorrectionProjection','canManagePendingCorrection','canDeletePendingCorrection','reportScopeIncludesSite','REQUEST_CORRECTION_STATUS','normalizeRequestCorrectionChanges','correctionBreakdownTypes','requestCorrectionChangedFields',`${source}; return managePendingCorrection;`)(
+      assertCorrectableTimes,{connect:async()=>client},async()=>context,'fixture',canManagePendingCorrection,canDeletePendingCorrection,()=>context.inScope,STATUS,normalizeRequestCorrectionChanges,async()=>[],requestCorrectionChangedFields);
     const req={params:{id:'1'},method,body,session:{}};let result;
     await handler(req,{json(value){result=value}},problem=>{error=problem});
     assert.equal(released,true);

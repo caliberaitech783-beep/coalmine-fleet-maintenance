@@ -28,6 +28,7 @@ async function create({user={site:'Sasti OC'},session=production,body={}}={}){
     ...siteAccess,currentUserRecord:async()=>user,canonicalSiteName,parseIndiaRequestDateTime,validRequestAudioDataUrl,
     activeRequestConflict:async payload=>{calls.push({kind:'conflict',payload});return null;},requestProjection:'*',
     pool:{async query(sql,values){
+      if(sql.includes('NOW() AS "startedAt"'))return {rows:[{startedAt:new Date("2026-09-08T08:30:00Z")}]};
       if(sql.includes("master_name='Shift Master'"))return {rows:SHIFT_MASTER_DEFAULTS.map(record_data=>({record_data}))};
       if(['BEGIN','COMMIT','ROLLBACK'].includes(sql)||sql.includes('pg_advisory_xact_lock'))return {rows:[]};
       assert.ok(sql.startsWith('INSERT INTO maintenance_requests'));
@@ -67,8 +68,9 @@ test('normal users cannot create other-site or unassigned requests, even through
 
 test('both creation roles receive a server-assigned shift, ignoring a forged choice',async()=>{
   for(const assignedRole of ['Production User','Maintenance User']){
-    const result=await create({session:{...production,assignedRole},body:{start:'2026-09-08 14:00:00',requestShift:'Shift A'}});
+    const result=await create({session:{...production,assignedRole},body:{start:'1999-09-08 01:00:00',requestShift:'Shift A'}});
     assert.equal(result.status,201);
+    assert.equal(result.calls.find(call=>call.kind==='insert').values[13].toISOString(),'2026-09-08T08:30:00.000Z');
     assert.equal(result.body.requestShift,'Shift B');
     assert.equal(result.calls.find(call=>call.kind==='insert').values[24],'Shift B');
   }

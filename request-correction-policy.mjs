@@ -201,3 +201,10 @@ export function requestCorrectionAssignments(type,changes={},before={},values=[]
   for(const [column,map] of maps){values.push(JSON.stringify(map));assignments.push(`${column}=COALESCE(${column},'{}'::jsonb) || $${values.length}::jsonb`);}
   return assignments;
 }
+
+export function assertCorrectableTimes(changes,now=new Date()){
+  if(['startedAt','acceptedAt','closedAt','verifiedAt','firstTripAt'].some(key=>Object.hasOwn(changes,key)))
+    throw Object.assign(new Error('Server-recorded event times cannot be changed.'),{status:400,code:'INVALID_REQUEST_TIMELINE'});
+  if(Object.hasOwn(changes,'expectedCompletionAt') && !(parseRequestTimelineTimestamp(changes.expectedCompletionAt)>parseRequestTimelineTimestamp(now)))
+    throw Object.assign(new Error('Expected completion must be in the future.'),{status:400,code:'INVALID_REQUEST_TIMELINE'});
+}

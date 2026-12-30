@@ -188,7 +188,7 @@ import {CHANDRAPUR_HEAD_OFFICE,VEHICLE_TRANSFER_STATUS,applyAcceptedVehicleTrans
 import {legacyEtcRepairPlan,legacyEtcRepairReason} from './legacy-etc-repair.mjs';
 import {SHIFT_MASTER_DEFAULTS,normalizeShiftRecord,shiftIdentity} from './shift-master.mjs';
 import {requestShiftLabel} from './request-shift.mjs';
-import {REQUEST_CORRECTION_STATUS,REQUEST_CORRECTION_TYPES,canManagePendingCorrection,canDeletePendingCorrection,normalizeRequestCorrectionChanges,requestCorrectionChangedFields,requestCorrectionFields,requestCorrectionReviewRemarkError,requestCorrectionSnapshot,requestCorrectionAssignments,requestCorrectionTimelineFields,requestCorrectionType,requestCorrectionTypesForManagerRoles,requestCorrectionValidationError} from './request-correction-policy.mjs';
+import {assertCorrectableTimes,REQUEST_CORRECTION_STATUS,REQUEST_CORRECTION_TYPES,canManagePendingCorrection,canDeletePendingCorrection,normalizeRequestCorrectionChanges,requestCorrectionChangedFields,requestCorrectionFields,requestCorrectionReviewRemarkError,requestCorrectionSnapshot,requestCorrectionAssignments,requestCorrectionTimelineFields,requestCorrectionType,requestCorrectionTypesForManagerRoles,requestCorrectionValidationError} from './request-correction-policy.mjs';
 import {jsonEntityTag,requestEtagMatches} from './response-etag.mjs';
 import {DASHBOARD_HISTORY_REFRESH_MS,dashboardRequestQuery} from './dashboard-request-feed.mjs';
 import {isRequestAlertSuppressedUser,isRequestLifecycleAlert} from './whatsapp-recipient-policy.mjs';
@@ -3972,6 +3972,13 @@ app.post('/api/whatsapp-alert-history',requireSuper,async(req,res,next)=>{
   }catch(error){next(error)}
 });
 
+app.get('/api/server-time',async(_req,res,next)=>{
+  try{
+    const {rows}=await pool.query('SELECT NOW() AS "databaseTime"');
+    res.set('Cache-Control','no-store').json(rows[0]);
+  }catch(error){next(error)}
+});
+
 app.get('/api/health',async(_req,res)=>{
   try{
     res.set('Cache-Control','no-store');
@@ -5723,7 +5730,7 @@ app.post('/api/vehicle-transfers',requireSession,async(req,res,next)=>{
     if(!permittedSource){await client.query('ROLLBACK');return res.status(403).json({error:'You can submit transfers only for vehicles at your assigned locations.'})}
     const transferNo=String(req.body?.transferNo||'').trim().slice(0,80)||`VT-${Date.now()}-${randomUUID().slice(0,4).toUpperCase()}`;
     const record=normalizeOperationalSiteFields({
-      transferNo,transferDate:String(req.body?.transferDate||'').trim(),source,
+      transferNo,transferDate:(await client.query("SELECT to_char(NOW() AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD') AS day")).rows[0].day,source,
       destination:requestedDestination,equipmentMasterId:equipmentRow.id,
       equipment:equipment.door||equipment.reg||equipment.equipmentName||equipment.itemName||'',door:equipmentDoorNumber(equipment),reg:equipment.reg||'',
       modelNo:equipment.modelNo||equipment.model||'',manufacturerSerialNo:equipment.manufacturerSerialNo||'',lastMaintenanceDate:equipment.lastMaintenanceDate||'',
@@ -7209,6 +7216,7 @@ app.get('/api/requests',requireSession,async(req,res,next)=>{
   }catch(error){if(!res.destroyed&&!res.writableEnded)next(error)}
 });
 
+
 const requestTimelineProjection=`status, issues, running_bd_at AS "runningBdAt",meter_type AS "meterType",opening_meter_reading AS "openingMeterReading",closing_meter_reading AS "closingMeterReading",opening_meter_readings AS "openingMeterReadings",closing_meter_readings AS "closingMeterReadings",vehicle_idle AS "vehicleIdle",id AS "timelineRequestId",started_at AS start,accepted_at AS "acceptedAt",closed_at AS "closedAt",first_trip_at AS "firstTripAt",verified_at AS "verifiedAt",expected_completion_at AS "expectedCompletionAt",expected_completion_changed_at AS "expectedCompletionChangedAt",ideal_requested_at AS "idealRequestedAt",ideal_approved_at AS "idealApprovedAt",in_progress_at AS "inProgressAt",NOW() AS "timelineRecordedAt"`;
 
 const requestCorrectionProjection=`id,request_reference AS "requestReference",site,correction_type AS "correctionType",
@@ -7375,7 +7383,7 @@ function registerRequestCorrectionRoutes(){
     if(stageError){await client.query('ROLLBACK');return res.status(409).json({error:stageError})}
     const originalValues=requestCorrectionSnapshot(request,type);
     let proposedChanges;
-    try{proposedChanges=normalizeRequestCorrectionChanges(type,req.body?.proposedChanges||{},originalValues)}
+    try{proposedChanges=normalizeRequestCorrectionChanges(type,req.body?.proposedChanges||{},originalValues);assertCorrectableTimes(proposedChanges)}
     catch(error){await client.query('ROLLBACK');return res.status(error.status||400).json({error:error.message})}
     if(Object.prototype.hasOwnProperty.call(proposedChanges,'category')){
       const breakdownTypes=await correctionBreakdownTypes(client);
@@ -7430,6 +7438,7 @@ function registerRequestCorrectionRoutes(){
           originalValues=requestCorrectionSnapshot(currentSource,before.correctionType);
         }
         const proposedChanges=normalizeRequestCorrectionChanges(before.correctionType,req.body?.proposedChanges||{},originalValues);
+        assertCorrectableTimes(proposedChanges);
         if(currentSource)validateReturnedCorrection(currentSource,proposedChanges,reason);
         if(Object.prototype.hasOwnProperty.call(proposedChanges,'category')){
           const options=await correctionBreakdownTypes(client);
@@ -7506,6 +7515,7 @@ function registerRequestCorrectionRoutes(){
     if(!correctionValuesStillMatch(correction.correctionType,before,correction.originalValues,correction.proposedChanges)){
       throw Object.assign(new Error('The original request changed after this correction was submitted. Edit this correction using the latest values.'),{status:409,code:'CORRECTION_STALE'});
     }
+    assertCorrectableTimes(correction.proposedChanges,before.timelineRecordedAt);
     const timelineKey={startedAt:'start',acceptedAt:'acceptedAt',expectedCompletionAt:'expectedCompletionAt',closedAt:'closedAt',firstTripAt:'firstTripAt',verifiedAt:'verifiedAt'};
     const timelineChanges=Object.fromEntries(Object.entries(correction.proposedChanges).filter(([key])=>timelineKey[key]).map(([key,value])=>[timelineKey[key],value||null]));
     validateRequestTimelineChange(before,timelineChanges,{now:before.timelineRecordedAt,userEntered:Object.keys(timelineChanges).filter((key)=>key!=='expectedCompletionAt')});
@@ -7900,7 +7910,7 @@ async function requestSubCategory(client,category,value,required=false,existingR
 
 app.post('/api/requests',requireSession,requirePermission('createRequests'),async(req,res,next)=>{
   try{
-    const {ref,equipment='',equipmentGroup='',door,reg='',chassis='',driverName='',driverNameSource='',site='Not assigned',category='Maintenance request',complaint,complaintAudio='',complaintLanguage='',start,meterType=''}=req.body||{};
+    const {ref,equipment='',equipmentGroup='',door,reg='',chassis='',driverName='',driverNameSource='',site='Not assigned',category='Maintenance request',complaint,complaintAudio='',complaintLanguage='',meterType=''}=req.body||{};
     const storedSite=displaySiteName(site)||'Not assigned';
     const storedComplaintLanguage=(String(complaintLanguage).trim().toLowerCase().match(/^(en|hi|mr|bn|or|te|gu|pa|ta|kn)(-|$)/i)||[])[1]||'';
     const normalizedMeterType=String(meterType).trim().toUpperCase();
@@ -7918,8 +7928,7 @@ app.post('/api/requests',requireSession,requirePermission('createRequests'),asyn
       const assignedScope=userSiteScope(requester);
       if(!reportScopeIncludesSite(assignedScope,storedSite))return res.status(403).json({error:'Create maintenance requests only for your assigned location.'});
     }
-    const startedAt=String(start||'').trim()?parseRequestTimelineTimestamp(start):new Date();
-    validateRequestTimelineChange({}, {start:startedAt||String(start)}, {userEntered:['start']});
+    let startedAt;
     const superior=String(requester.superior||'').trim().slice(0,200);
     const storedDriverName=String(driverName).trim().slice(0,200);
     const storedDriverSource=storedDriverName?(String(driverNameSource).trim().slice(0,200)||'Manual'):'';
@@ -7931,6 +7940,7 @@ app.post('/api/requests',requireSession,requirePermission('createRequests'),asyn
     if(classificationProblem)throw Object.assign(new Error(classificationProblem),{status:400});
     const storedCategory=classification ? classification.breakdownCategory || 'Maintenance request' : category;
     const storedSubCategory=classification ? classification.breakdownSubCategory : await requestSubCategory(client,category,req.body?.subCategory,requestRequiresSubCategory());
+    startedAt=(await client.query('SELECT NOW() AS "startedAt"')).rows[0].startedAt;
     const requestShift=requestShiftLabel({start:startedAt,site:storedSite},shiftRows.rows.map(row=>row.record_data));
     const result=await client.query(`INSERT INTO maintenance_requests
       (reference,equipment_name,equipment_group,door_number,registration_number,chassis_number,driver_name,driver_name_source,superior_name,site,category,sub_category,complaint,complaint_audio,complaint_language,started_at,acceptance_required,status,owner_name,requester_login,requester_role,meter_type,opening_meter_reading,opening_meter_file,opening_meter_file_name,classification,request_shift,complaint_media)
@@ -7943,7 +7953,7 @@ app.post('/api/requests',requireSession,requirePermission('createRequests'),asyn
       await client.query(`UPDATE maintenance_requests SET linked_request_references=(SELECT COALESCE(jsonb_agg(item),'[]'::jsonb) FROM jsonb_array_elements_text($1::jsonb) item WHERE item<>reference) WHERE archived_at IS NULL AND reference=ANY($2::text[])`,[JSON.stringify(references),references]);
       result.rows[0].linkedRequestReferences=references.filter(value=>value!==ref);
     }
-    await recordRequestTimeline(client,req,ref,{}, {events:['start'],sources:{start:String(start||'').trim()?'user':'system'}});
+    await recordRequestTimeline(client,req,ref,{}, {events:['start'],sources:{start:'system'}});
     return result;
     });
     // Acknowledge the committed request before reports or external delivery.
@@ -8084,8 +8094,6 @@ app.patch('/api/requests/:reference',requireSession,requireMaintenanceUpdatePerm
 app.patch('/api/requests/:reference/close',requireSession,requireMaintenanceUpdatePermission('closeRequests'),async(req,res,next)=>{
   try{
     const reference=String(req.params.reference||'').trim();
-    const closingDate=String(req.body?.closingDate||'');
-    const closingTime=String(req.body?.closingTime||'');
     const maintenanceWork=String(req.body?.maintenanceWork||'').trim();
     const maintenanceAudio=String(req.body?.maintenanceAudio||'');
     const maintenanceWorkLanguage=(String(req.body?.maintenanceWorkLanguage||'').trim().toLowerCase().match(/^(en|hi|mr|bn|or|te|gu|pa|ta|kn)(-|$)/i)||[])[1]||'';
@@ -8102,8 +8110,6 @@ app.patch('/api/requests/:reference/close',requireSession,requireMaintenanceUpda
     const closingMeterReading=String(req.body?.closingMeterReading||'').trim();
     const closingMeterFile=String(req.body?.closingMeterFile||'');
     const closingMeterFileName=String(req.body?.closingMeterFileName||'').trim().slice(0,255);
-    const closedAt=parseRequestTimelineTimestamp(`${closingDate}T${closingTime}`);
-    if(!closedAt)return res.status(400).json({error:'Enter a valid closing date and 12-hour time with AM/PM.'});
     if(!maintenanceWork)return res.status(400).json({error:'Describe the maintenance work completed.'});
     if(ideal&&!['No driver','No work'].includes(idleReason))return res.status(400).json({error:'Choose an Idle reason: No driver or No work.'});
     if(!validRequestAudioDataUrl(maintenanceAudio))return res.status(400).json({error:'Maintenance audio must be a supported recording up to 1 MB.'});
@@ -8134,6 +8140,7 @@ app.patch('/api/requests/:reference/close',requireSession,requireMaintenanceUpda
     const openingMeterFile=reference===primaryReference ? String(req.body?.openingMeterFile||'') : '';
     const openingMeterFileName=reference===primaryReference ? String(req.body?.openingMeterFileName||'').trim().slice(0,255) : '';
     const delayedReason=reference===primaryReference ? String(req.body?.delayedReason||'').trim().slice(0,160) : '';
+    const closedAt=before.timelineRecordedAt;
     if(before.status==='Running BD')before={...before,firstTripAt:null,verifiedAt:null};
     requireMaintenanceMeters(req.session,before,{...req.body,openingMeterReadings,openingMeterReading},['opening','closing']);
     if(ideal||status==='Closed'){
@@ -8196,7 +8203,7 @@ app.patch('/api/requests/:reference/close',requireSession,requireMaintenanceUpda
       await resetProductionFirstTripAcceptance(client,reference);
     }
     const timelineEvents=ideal?['closedAt','idealRequestedAt','idealApprovedAt']:status==='Closed'?['closedAt']:['inProgressAt'];
-    return {rows,delayedClosure,timelineEvents,timelineSources:{closedAt:'user',idealRequestedAt:'system',idealApprovedAt:'system',inProgressAt:'system'},timelineReason:ideal||status==='Closed'?req.body?.correctionReason||'':'',timelineRequireReason:ideal||status==='Closed'?['closedAt']:[]};
+    return {rows,delayedClosure,timelineEvents,timelineSources:{closedAt:'system',idealRequestedAt:'system',idealApprovedAt:'system',inProgressAt:'system'},timelineReason:ideal||status==='Closed'?req.body?.correctionReason||'':'',timelineRequireReason:ideal||status==='Closed'?['closedAt']:[]};
     },req.body?.addonRequest ? async(client,closedRows)=>{
       const original=closedRows.find(row=>row.ref===primaryReference);
       if(!original)throw Object.assign(new Error('Select the original request before creating its add-on.'),{status:400});
@@ -8420,27 +8427,25 @@ app.patch('/api/requests/:reference/production-first-trip',requireSession,async(
   try{
     if(!productionFirstTripSession(req.session))return res.status(403).json({error:'Only Production users or Production Managers can record the first production trip.'});
     const reference=String(req.params.reference||'').trim();
-    const firstTripAt=parseRequestTimelineTimestamp(`${req.body?.firstTripDate}T${req.body?.firstTripTime}`);
     const remark=String(req.body?.productionFirstTripRemark||req.body?.remark||'').trim();
-    if(!firstTripAt)return res.status(400).json({error:'Enter a valid production first-trip date and 12-hour time with AM/PM.'});
     if(!remark)return res.status(400).json({error:'Enter the production first-trip remark or work-start note.'});
     if(remark.length>1000)return res.status(400).json({error:'Keep the production first-trip remark within 1,000 characters.'});
     const user=await currentUserRecord(req.session,client);
     const scope=req.session.role==='normal'?userSiteScope(user):managerReportScope(user);
     if(!scope.sites?.length)return res.status(403).json({error:'A location must be assigned before recording the production first trip.'});
     await client.query('BEGIN');
-    const {rows:requestRows}=await client.query(`SELECT reference,site,status,vehicle_idle,started_at AS start,COALESCE(closed_at,running_bd_at) AS closed_at,verified_at,verification_status,equipment_group,door_number,chassis_number
+    const {rows:requestRows}=await client.query(`SELECT NOW() AS trip_time,reference,site,status,vehicle_idle,started_at AS start,COALESCE(closed_at,running_bd_at) AS closed_at,verified_at,verification_status,equipment_group,door_number,chassis_number
       FROM maintenance_requests WHERE archived_at IS NULL AND reference=$1 FOR UPDATE`,[reference]);
     const request=requestRows[0];
     if(!request)throw Object.assign(new Error('This request no longer exists.'),{status:404});
     if(!reportScopeIncludesSite(scope,request.site))throw Object.assign(new Error('This request belongs to a different production location.'),{status:403});
     if(!['Closed','Running BD'].includes(String(request.status||'').trim())||!request.closed_at||request.vehicle_idle)throw Object.assign(new Error('Production first trip can be recorded only after the vehicle is released on road and is no longer Idle.'),{status:409});
+    const firstTripAt=request.trip_time;
     const closedAt=request.closed_at instanceof Date?request.closed_at:parseRequestTimelineTimestamp(request.closed_at);
     const closedAtMs=closedAt instanceof Date?closedAt.getTime():Number(closedAt);
     if(!Number.isFinite(closedAtMs))throw Object.assign(new Error('Production first trip can be recorded only after Maintenance makes the vehicle on road.'),{status:409});
     if(!isProductionFirstTripRequired(request))throw Object.assign(new Error(`Production first-trip entry is available only for requests generated on or after ${PRODUCTION_FIRST_TRIP_ROLLOUT_LABEL}.`),{status:409});
     if(closedAt&&firstTripAt.getTime()<closedAt.getTime())throw Object.assign(new Error('Production first-trip time cannot be before the vehicle was made on road.'),{status:400});
-    if(firstTripAt.getTime()>Date.now())throw Object.assign(new Error('Production first-trip time cannot be in the future.'),{status:400});
     const actorName=req.session.name||user?.employee||req.session.login||'Production User';
     const actorLogin=String(req.session.login||user?.login||'').trim().toLowerCase();
     const insert=await client.query(`INSERT INTO production_first_trip_acceptances
@@ -8473,14 +8478,12 @@ app.patch('/api/requests/:reference/verify',requireSession,requirePermission('ve
   try{
     const reference=String(req.params.reference||'').trim();
     const firstTripDone=req.body?.firstTripDone===true||String(req.body?.firstTripDone||'').toLowerCase()==='true';
-    const firstTripAt=firstTripDone?parseRequestTimelineTimestamp(`${req.body?.firstTripDate}T${req.body?.firstTripTime}`):null;
     const firstTripCardImage=String(req.body?.firstTripCardImage||'');
     const firstTripRemark=String(req.body?.firstTripRemark||'').trim();
     if(firstTripRemark.length>2000)return res.status(400).json({error:'Trip-card update remark must be 2000 characters or fewer.'});
     const closingMeterReading=String(req.body?.closingMeterReading||'').trim();
     const closingMeterReadings=req.body?.closingMeterReadings ?? {};
     if(!validMeterReadings(closingMeterReadings)||Object.values(closingMeterReadings).some((reading)=>!validMeterReading(reading)))return res.status(400).json({error:'Enter valid closing HMR and KMR readings.'});
-    if(firstTripDone&&!firstTripAt)return res.status(400).json({error:'Enter a valid first-trip date and 12-hour time with AM/PM.'});
     if(!validTripCardImageDataUrl(firstTripCardImage))return res.status(400).json({error:'Upload a JPEG, PNG, or WebP trip-card image up to 100 KB.'});
     if((closingMeterReading&&!validMeterReading(closingMeterReading))||(!closingMeterReading&&!Object.keys(closingMeterReadings).length))return res.status(400).json({error:'Enter a valid closing HMR or KMR reading.'});
     const misUser=await currentUserRecord(req.session);
@@ -8501,6 +8504,7 @@ app.patch('/api/requests/:reference/verify',requireSession,requirePermission('ve
     if(before.verifiedAt)return {...await client.query(`SELECT ${requestProjection} FROM maintenance_requests WHERE archived_at IS NULL AND reference=$1`,[reference]),idempotent:true};
     if(isIdleVehicleRequest(before))throw Object.assign(new Error('Release the Idle vehicle on road before verifying its first trip.'),{status:409});
     if(before.status==='Running BD')before={...before,closedAt:before.runningBdAt};
+    const firstTripAt=firstTripDone?before.timelineRecordedAt:null;
     validateRequestTimelineChange(before,{firstTripAt,verifiedAt:before.timelineRecordedAt},{now:before.timelineRecordedAt,userEntered:['firstTripAt']});
     buildRequestTimelineChanges(before,{...before,firstTripAt},{events:['firstTripAt'],reason:req.body?.correctionReason,requireCorrectionReason:['firstTripAt']});
     const primaryMeterType=['HMR','KMR'].includes(before.meterType)?before.meterType:'HMR';
@@ -8513,7 +8517,7 @@ app.patch('/api/requests/:reference/verify',requireSession,requirePermission('ve
       first_trip_done=$2,first_trip_at=$3,first_trip_by=$4,first_trip_card_image=$5,first_trip_remark=$10,closing_meter_reading=COALESCE($6,closing_meter_reading),closing_meter_readings=closing_meter_readings || $9::jsonb WHERE reference=$7 AND status IN ('Closed','Running BD') AND verified_at IS NULL AND site=$8
       RETURNING ${requestProjection}`,[req.session.name||'MIS User',firstTripDone,firstTripAt,firstTripDone?(req.session.name||'MIS User'):'',firstTripCardImage,primaryClosingReading,reference,existing.site,JSON.stringify(typedClosingReadings),firstTripRemark]);
     if(!result.rows.length)throw Object.assign(new Error('This request could not be verified because its status changed. Refresh and try again.'),{status:409});
-    return {...result,timelineEvents:['firstTripAt','verifiedAt'],timelineSources:{firstTripAt:'user',verifiedAt:'system'},timelineReason:req.body?.correctionReason||'',timelineRequireReason:['firstTripAt']};
+    return {...result,timelineEvents:['firstTripAt','verifiedAt'],timelineSources:{firstTripAt:'system',verifiedAt:'system'},timelineReason:req.body?.correctionReason||'',timelineRequireReason:['firstTripAt']};
     });
     if(idempotent)return res.json(rows[0]);
     if(!rows.length){
