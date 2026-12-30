@@ -33,17 +33,16 @@ test('password-verified same-browser logins retain tabs without reviving replace
     assert.equal(new Date((await db.query('SELECT created_at FROM auth_sessions WHERE token=$1', [first])).rows[0].created_at).getTime(), new Date(created).getTime(), 'reuse must not extend absolute expiry');
     const secondDevice = await login('browser-b');
     assert.notEqual(secondDevice, first);
-    assert.ok(await store.get(first), 'a second device keeps the first');
+    // Director, 30 Dec 2026: one computer and one mobile per login. Every sign-in here is a computer.
+    assert.equal(await store.get(first), null, 'a second computer ends the first');
     const thirdDevice = await login('browser-c');
-    assert.equal(await store.get(first), null, 'a third device replaces the oldest sign-in');
+    assert.equal(await store.get(secondDevice), null, 'a third computer ends the second');
     const returningDevice = await login('browser-a');
     assert.notEqual(returningDevice, first, 'a displaced token must never be resurrected');
-    assert.equal(await store.get(secondDevice), null);
-    assert.ok(await store.get(thirdDevice));
+    assert.equal(await store.get(thirdDevice), null, 'and the returning computer ends the third');
     const changedPermissions = await login('browser-a', {permissions: {adminLevel: 'Super Admin'}});
     assert.notEqual(changedPermissions, returningDevice, 'authorization changes require a new token');
     assert.equal(await store.get(returningDevice), null, 'one browser never holds two sign-ins');
-    assert.ok(await store.get(thirdDevice), 'and does not take the other device\'s place');
     await db.query('DELETE FROM auth_sessions WHERE token=$1', [changedPermissions]);
     const afterLogout = await login('browser-a');
     assert.notEqual(afterLogout, changedPermissions);

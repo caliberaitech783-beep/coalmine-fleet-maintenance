@@ -409,6 +409,7 @@ import DateInput from "./date-input.mjs";
 import { approveEquipmentChanges, equipmentChangeText, equipmentChanges } from "./equipment-otp-dialog.mjs";
 import { SIGN_IN_LOCATION_NOTICE, SIGN_IN_LOCATION_REQUIRED_EVENT, isSignInLocationRequired } from "./sign-in-location.mjs";
 import { useSignInLocationGate, SignInLocationScreen } from "./sign-in-location-gate.jsx";
+import { replacedDeviceNotice } from "./replaced-device-notice.mjs";
 
 const vehicles = [];
 const breakdowns = [];
@@ -482,10 +483,10 @@ if (typeof window !== "undefined" && typeof window.fetch === "function" && !wind
   const nativeFetch = window.fetch.bind(window);
   const sessionExpiry = createSessionExpiryGuard({
     fetch: nativeFetch, getToken: () => authToken, deviceId: clientDeviceId,
-    onExpired: (token) => {
+    onExpired: (token, replaced) => {
       clearStoredSession(token);
       if (isDieselLogin(window.location.search)) window.location.reload();
-      else window.location.replace(`/?${SESSION_EXPIRED_PARAM}=1`);
+      else window.location.replace(`/?${SESSION_EXPIRED_PARAM}=${replaced ? encodeURIComponent(replaced.kind + "~" + (replaced.at || "")) : 1}`);
     },
   });
   window.__sessionExpiryFetch = true;
@@ -797,7 +798,7 @@ function Login({ onLogin, theme, toggleTheme }) {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.has(SESSION_EXPIRED_PARAM)) {
-      setNotice("Your sign-in has expired or was closed. Please sign in again.");
+      setNotice(replacedDeviceNotice(params.get(SESSION_EXPIRED_PARAM)) || "Your sign-in has expired or was closed. Please sign in again.");
     } else if (params.has("updated")) {
       setNotice("The application was updated. Please sign in again.");
     } else {

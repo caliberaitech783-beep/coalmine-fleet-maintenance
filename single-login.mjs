@@ -13,6 +13,9 @@
 // issue permanently for everyone"): a login used on more PCs than its allowance kept ending its oldest sign-in, and
 // Caliber One then signs that window out of MIS and HR too. Every login now keeps its newest 10 sign-ins per
 // application, and a login on the list never keeps fewer than that (the list's 3 no longer lowers anyone).
+// Director, 30 Dec 2026: one computer and one mobile per login, nobody exempt (auth-session.mjs,
+// createForVerifiedDevice). The count below and the list stay only as the upper limit for sign-ins that carry no
+// device ID (MIS, HR and Tender sign-ins made outside the Pulse sign-in page).
 export const DEFAULT_SESSION_LIMIT=10;
 export const DEFAULT_SESSION_LIMIT_EXCEPTIONS='mohitchadda=3,manishchadda=3,rahulchadda=3,anoop=3,'
  +'adapalakshmanarao=3,deepaknoriya=3,ankittiwari=3,yogeshlaxmansorte=3,manoharsheshraodeoke=3,amitsinghraghuwanshi=3,dhananjayjaiswal=3,'
@@ -51,6 +54,10 @@ export async function initializeSingleLogin(pool,{exceptions=process.env.SESSION
  CREATE TABLE IF NOT EXISTS session_limit_exceptions(
    login TEXT PRIMARY KEY CHECK(login=lower(trim(login)) AND login<>''),
    max_sessions INTEGER NOT NULL CHECK(max_sessions BETWEEN 1 AND 10));
+ CREATE TABLE IF NOT EXISTS session_device_replacements(
+   session_id TEXT PRIMARY KEY, login TEXT NOT NULL, application TEXT NOT NULL,
+   kind TEXT NOT NULL CHECK(kind IN ('computer','mobile')), replaced_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+ DELETE FROM session_device_replacements WHERE replaced_at<NOW()-INTERVAL '40 days';
  CREATE OR REPLACE FUNCTION select_current_user_session() RETURNS trigger LANGUAGE plpgsql AS $single$
  DECLARE wanted_login TEXT; wanted_application TEXT; allowed INTEGER;
  BEGIN
