@@ -23,7 +23,7 @@ test('every backup page opens from the Administration menu, for Admin and Super 
     assert.match(topbar,new RegExp(`\\.workspace-menu-item\\[data-workspace="${key}"\\] \\.workspace-icon \\{`));
   }
 
-  assert.match(main,/const adminOnlyPages=new Set\(\[\.\.\.adminNav\.map\(\(\[name\]\)=>name\),'Admin locks'\]\);/,'backup pages stay administrator-only');
+  assert.match(main,/const adminOnlyPages=new Set\(\[\.\.\.adminNav\.map\(\(\[name\]\)=>name\),'Admin locks','OTP settings'\]\);/,'backup pages stay administrator-only');
 });
 
 test('the longer Administration menu still fits on screen',()=>{
@@ -36,4 +36,10 @@ test('the separate header Backup menu is gone',()=>{
   }
   assert.doesNotMatch(topbar,/data-nav="backup"/);
   assert.doesNotMatch(topbar,/\.backup-dropdown/);
+});
+
+test('OTP settings is a separate Super Admin control with a guarded page',()=>{
+  assert.match(main,/permissions.adminLevel === "Super Admin" && <div [^\n]+selectDropdownPage\("OTP settings"/);
+  assert.match(main,/name==="OTP settings"\)return isAdministrator&&adminPermissions.adminLevel==="Super Admin"/);
+  assert.match(main,/renderedActive === "OTP settings" \? \(\s*<OtpSettings session=\{session\}/);
 });
