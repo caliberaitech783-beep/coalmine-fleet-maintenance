@@ -71,6 +71,17 @@ test('Diesel authorization codes are browser-bound, single-use and tied to activ
     active = false;
     assert.equal((await post('validate', { grant })).status, 401);
     active = true;
+    const pending = new URL(await issuer.redirectFor(state,challenge,session));
+    assert.equal((await post('revoke', { grant, automatic:true, signOut:true })).status, 204);
+    assert.equal((await post('validate', {grant})).status,401);
+    assert.equal(await issuer.redirectFor(state,challenge,session),null);
+    assert.equal((await post('exchange',{code:pending.searchParams.get('code'),state,verifier})).status,401);
+    const locked = await authorize({headers:{Cookie:pulseSsoSessionCookie+'='+session}});
+    assert.match(locked.headers.get('location'),/login=1/);
+    const resume=()=>fetch(base+'continue',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session},body:JSON.stringify({state,challenge})});
+    assert.equal((await resume()).status,428);
+    await issuer.passwordVerified(session);
+    assert.equal((await resume()).status,200);
     assert.equal((await post('revoke', { grant })).status, 204);
     assert.equal((await post('validate', { grant })).status, 401);
   } finally {

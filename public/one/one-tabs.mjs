@@ -82,7 +82,8 @@ export function signOutTargets(apps = APPS) {
 // switch to them is already instant. Order: the tabs after the open one, then those before it.
 export function preloadOrder(openKey, apps = APPS) {
   const index = Math.max(0, apps.findIndex(app => app.key === openKey));
-  return [...apps.slice(index + 1), ...apps.slice(0, index)].map(app => app.key);
+  // Diesel starts its own 15-minute lock when loaded. Open it only on selection.
+  return [...apps.slice(index + 1), ...apps.slice(0, index)].filter(app => app.key !== 'diesel').map(app => app.key);
 }
 
 // A tab that is not the open one is told so, and told again when it is opened (29 Dec 2026). Each

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {APPS,appByKey,initialKey,frameAllow,keyFromShortcut,preloadOrder} from '../public/one/one-tabs.mjs';
+import {APPS,appByKey,frameUrl,initialKey,frameAllow,keyFromShortcut,preloadOrder} from '../public/one/one-tabs.mjs';
 
 // Caliber One (owner, 28 Nov 2026): pulse.cmll.in/one is one installable window with Pulse, Pulse-II MIS,
 // HR Pulse and Diesel as tabs along the top. Each tab keeps its website loaded, so switching is instant.
@@ -45,8 +45,10 @@ test('Ctrl+1 to Ctrl+4 pick a tab and Ctrl+PageDown / PageUp move along',()=>{
 });
 
 test('the other tabs load one after another behind the open one',()=>{
-  assert.deepEqual(preloadOrder('pulse'),['mis','hr','diesel']);
-  assert.deepEqual(preloadOrder('hr'),['diesel','pulse','mis']);
+  assert.deepEqual(preloadOrder('pulse'),['mis','hr']);
+  assert.deepEqual(preloadOrder('hr'),['pulse','mis']);
+  assert.deepEqual(preloadOrder('mis'),['hr','pulse']);
+  assert.equal(frameUrl(appByKey('diesel')), 'https://pulse-lll.cmll.in/');
 });
 
 test('the page installs as its own app, keeps no inline script and has no motion',()=>{

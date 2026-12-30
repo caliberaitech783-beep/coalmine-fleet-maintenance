@@ -19,6 +19,9 @@ export async function completeDieselHandoff(search, token, signal, fetcher) {
   });
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
+    if (response.status === 428 && details.code === 'DIESEL_REAUTH_REQUIRED') {
+      return { destination: '/?' + new URLSearchParams({dieselSignIn:'1', login:'1', state, code_challenge:challenge}) };
+    }
     return { message: details.error || 'Pulse could not complete Diesel sign-in. Please try again.' };
   }
   const { redirectUrl } = await response.json();

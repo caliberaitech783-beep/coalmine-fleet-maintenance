@@ -42,10 +42,12 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
   async function issueCode(state, challenge, token) {
     const code = randomBytes(32).toString('base64url');
     await pool.query('DELETE FROM diesel_sso WHERE coalesce(grant_expires_at, code_expires_at) <= now()');
-    await pool.query(
+    const issued = await pool.query(
       `INSERT INTO diesel_sso (code_hash, state, challenge, session_token, code_expires_at)
-       VALUES ($1, $2, $3, $4, now() + interval '60 seconds')`,
+       SELECT $1, $2, $3, $4::uuid, now() + interval '60 seconds'
+       WHERE NOT EXISTS (SELECT 1 FROM diesel_sso WHERE session_token=$4 AND reauth_required)`,
       [digest(code), state, challenge, token]);
+    if (!issued.rowCount) return null;
     const target = new URL(callback);
     target.searchParams.set('code', code);
     target.searchParams.set('state', state);
@@ -62,12 +64,15 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
       const login = new URLSearchParams({ dieselSignIn: '1', state, code_challenge: challenge });
       return response.redirect(303, '/?' + login);
     }
-    response.redirect(303, await issueCode(state, challenge, token));
+    const target = await issueCode(state, challenge, token);
+    response.redirect(303, target || '/?' + new URLSearchParams({dieselSignIn:'1', login:'1', state, code_challenge:challenge}));
   }));
   app.post('/api/diesel-sso/continue', requireSession, route(async (request, response) => {
     const { state, challenge } = request.body || {};
     if (!proof(state) || !proof(challenge)) return response.sendStatus(400);
-    response.json({ redirectUrl: await issueCode(state, challenge, bearer(request)) });
+    const redirectUrl = await issueCode(state, challenge, bearer(request));
+    if (!redirectUrl) return response.status(428).json({code:'DIESEL_REAUTH_REQUIRED'});
+    response.json({ redirectUrl });
   }));
   app.post('/api/diesel-sso/exchange', serverRoute(async (request, response) => {
     const { code, state, verifier } = request.body || {};
@@ -76,7 +81,9 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
     const { rows } = await pool.query(
       `UPDATE diesel_sso SET grant_hash = $1, grant_expires_at = now() + interval '8 hours'
        WHERE code_hash = $2 AND state = $3 AND challenge = $4 AND code_expires_at > now()
-         AND grant_hash IS NULL RETURNING session_token`,
+         AND grant_hash IS NULL AND NOT EXISTS (
+           SELECT 1 FROM diesel_sso lock WHERE lock.session_token=diesel_sso.session_token AND lock.reauth_required
+         ) RETURNING session_token`,
       [digest(grant), digest(code), state, digest(verifier)]);
     const profile = await profileFor(rows[0]?.session_token, request, response);
     if (response.headersSent) return;
@@ -123,6 +130,14 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
   app.post('/api/diesel-sso/revoke', serverRoute(async (request, response) => {
     const { grant } = request.body || {};
     if (!proof(grant)) return response.sendStatus(400);
+    // Idle expiry and a new-tab lock end only Diesel. Block silent SSO for this
+    // Pulse session until another verified password login, including on restart.
+    if (request.body.automatic === true) {
+      await pool.query(`UPDATE diesel_sso SET grant_hash=NULL, code_expires_at=now(),
+        grant_expires_at=now()+interval '8 days', reauth_required=true
+        WHERE grant_hash=$1 AND grant_expires_at>now()`, [digest(grant)]);
+      return response.sendStatus(204);
+    }
     const { rows } = await pool.query('DELETE FROM diesel_sso WHERE grant_hash = $1 RETURNING session_token', [digest(grant)]);
     // signOut: the person pressed Sign out in Diesel, which signs out of every application
     // (owner, 28 Nov 2026). Diesel also revokes a grant it refuses for lack of access: that one
@@ -135,6 +150,9 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
     // The one-time link back to Diesel for a Pulse sign-in, or null while Diesel sign-in is off.
     // Used by Caliber One's fast hand-over, which has already checked the sign-in.
     redirectFor: (state, challenge, token) => callback && ready && proof(state) && proof(challenge) ? issueCode(state, challenge, token) : null,
+    async passwordVerified(token) {
+      if (ready) await pool.query('DELETE FROM diesel_sso WHERE session_token=$1 AND reauth_required', [token]);
+    },
     async initialize() {
       if (!callback) return;
       await pool.query(`CREATE TABLE IF NOT EXISTS diesel_sso (
@@ -146,6 +164,7 @@ export function registerDieselSharedSignIn(app, { pool, requireSession, readSess
         grant_hash TEXT UNIQUE,
         grant_expires_at TIMESTAMPTZ
       )`);
+      await pool.query('ALTER TABLE diesel_sso ADD COLUMN IF NOT EXISTS reauth_required BOOLEAN NOT NULL DEFAULT false');
       ready = true;
     },
   };
