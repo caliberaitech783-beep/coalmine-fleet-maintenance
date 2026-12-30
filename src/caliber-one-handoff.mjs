@@ -54,6 +54,8 @@ export async function completeHrHandoff(search, token, signal, fetcher) {
   const { response, details } = await post(fetcher, '/api/hr-login/continue', token, { state, challenge }, signal);
   if (response.status === 403) return { destination: hrBack('noaccess') };
   if (response.status === 401) return { destination: hrBack('signin') };
+  // Signed in to HR Pulse on another device since: HR Pulse shows its form and says so.
+  if (response.status === 409) return { destination: hrBack('elsewhere') };
   if (!response.ok) return { status: response.status, message: details.error || 'Pulse could not open HR Pulse. Please try again.' };
   const target = new URL(details.redirectUrl);
   if (target.origin !== hrOrigin || target.pathname !== '/' ||

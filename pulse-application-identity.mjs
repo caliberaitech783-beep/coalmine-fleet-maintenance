@@ -8,6 +8,7 @@ import {verifyPassword} from './password-auth.mjs';
 import {loginRecordCandidates} from './mobile-access.mjs';
 import {misAccessEnabled,misProfilePermissions,MIS_ALL_PERMISSIONS} from './mis-permissions.mjs';
 import {normalizeHrTrialAssignments} from './hr-trial-access.mjs';
+import {MOBILE_AGENT} from './auth-session.mjs';
 const digest=value=>createHash('sha256').update(String(value)).digest('hex');
 // A remembered MIS sign-in lasts REMEMBER_DAYS. Logins in ALWAYS_REMEMBER_LOGINS (default: the
 // owner) are remembered on every MIS sign-in, ticked or not; everyone else needs the tick.
@@ -30,6 +31,13 @@ export function grantDevice(req){
  const told=deviceId!==header&&typeof req.body?.userAgent==='string'?req.body.userAgent:'';
  return {deviceId,userAgent:String(told||req.headers?.['user-agent']||'').slice(0,500),ipAddress:String(req.ip||'').slice(0,80)};
 }
+// HR Pulse has two kinds of sign-in: one typed on its own form (an HR session) and one opened from a Pulse sign-in
+// (a grant riding on the Pulse session). "make HR form and Pulse sign-ins end each other too" (30 Dec 2026): the
+// newer of the two on another device of the same kind (computer / mobile) ends the older. Sessions that name no
+// device are never ended and end nobody, as everywhere in this rule.
+const OTHER_DEVICE_SAME_KIND="COALESCE(s.device_id,'')<>'' AND COALESCE(mine.device_id,'')<>'' AND s.device_id<>mine.device_id AND (COALESCE(s.user_agent,'') ~* $3)=(COALESCE(mine.user_agent,'') ~* $3)";
+const HR_FORM_SESSION="s.permissions->>'application'='HR' AND EXISTS(SELECT 1 FROM application_identity_grants g WHERE g.session_token=s.token AND g.application='HR' AND g.user_id=$2 AND NOT g.pulse_session AND g.expires_at>NOW())";
+export const HR_ELSEWHERE='HR_ELSEWHERE';
 const hrOrigin='https://hrpulse.cmll.in';
 const hrTrialPermissions=user=>({hrAccountStatus:user.hrAccountStatus||'Active',hrTrialAssignments:normalizeHrTrialAssignments(user.hrTrialAssignments)});
 const version=(user,application,scope='full')=>digest(application==='HR'
@@ -74,6 +82,11 @@ export function installPulseApplicationIdentity(app,{pool,sessionStore}){
   if(device?.deviceId&&typeof sessionStore.claimDevice==='function')try{await sessionStore.claimDevice(token,device);}catch(error){console.error('The device rule could not be applied to a sign-in:',error.message);}
   await pool.query("INSERT INTO application_identity_grants(grant_hash,application,user_id,credential_version,session_token,expires_at) VALUES($1,$2,$3,$4,$5,NOW()+make_interval(days=>$6::int))",[digest(grant),application,row.id,version(row.record_data,application,scope),token,grantDays]);
   await pool.query('DELETE FROM application_identity_grants WHERE expires_at<=NOW()');
+  // An HR sign-in typed on HR Pulse's form ends the HR opened from the login's Pulse sign-in on another device of
+  // this kind. Only that HR grant: the Pulse sign-in itself stays. Never fails a sign-in.
+  if(application==='HR'&&scope==='full'&&device?.deviceId)try{await pool.query(`DELETE FROM application_identity_grants g USING auth_sessions s, auth_sessions mine
+   WHERE mine.token=$1::uuid AND g.session_token=s.token AND g.pulse_session AND g.application='HR' AND g.user_id=$2
+    AND COALESCE(NULLIF(s.permissions->>'application',''),'BDMS')='BDMS' AND ${OTHER_DEVICE_SAME_KIND}`,[token,row.id,MOBILE_AGENT]);}catch(error){console.error('The HR device rule could not be applied to a sign-in:',error.message);}
   return {grant,token};
  }
  // Caliber One (28 Nov 2026): an HR grant opened from a Pulse sign-in rides on that Pulse session, as
@@ -83,10 +96,27 @@ export function installPulseApplicationIdentity(app,{pool,sessionStore}){
  async function attachPulseSessionGrant(row,application,sessionToken){
   if(application!=='HR')throw new Error('Only HR rides on a Pulse session.');
   const grant=randomBytes(32).toString('base64url');
+  // A form sign-in on another device of this kind, typed after this Pulse sign-in was made, is the newer one: HR
+  // is not opened here over it. Opening is often done by the page itself (a new HR tab asks Pulse without a press),
+  // and that must never sign out the person who has just typed a password elsewhere (two HR screens signing each
+  // other out, 28 Nov 2026). Typing the password on HR Pulse's form here is how this device takes HR over.
+  const newer=await pool.query(`SELECT 1 FROM auth_sessions mine JOIN auth_sessions s ON s.token<>mine.token
+   JOIN user_current_sessions c ON c.session_id=s.session_public_id
+   WHERE mine.token=$1::uuid AND ${HR_FORM_SESSION} AND ${OTHER_DEVICE_SAME_KIND} AND s.created_at>mine.created_at LIMIT 1`,[sessionToken,row.id,MOBILE_AGENT]).catch(()=>({rows:[]}));
+  if(newer.rows?.length)throw Object.assign(new Error('This login is signed in to HR Pulse on another device. Sign in on the HR Pulse page to use it here.'),{status:409,code:HR_ELSEWHERE});
   const result=await pool.query(`INSERT INTO application_identity_grants(grant_hash,application,user_id,credential_version,session_token,expires_at,pulse_session)
    SELECT $1,'HR',$2,$3,token,LEAST(created_at+INTERVAL '7 days',NOW()+INTERVAL '7 days'),true FROM auth_sessions
    WHERE token=$4 AND COALESCE(NULLIF(permissions->>'application',''),'BDMS')='BDMS'`,[digest(grant),row.id,version(row.record_data,application),sessionToken]);
   if(!result.rowCount)throw Object.assign(new Error('Pulse sign-in expired.'),{status:401});
+  // This Pulse sign-in is the newer one: the login's HR form sign-ins on other devices of this kind end.
+  try{
+   const {rows}=await pool.query(`DELETE FROM user_current_sessions c USING auth_sessions s, auth_sessions mine
+    WHERE mine.token=$1::uuid AND s.session_public_id=c.session_id AND s.token<>mine.token AND ${HR_FORM_SESSION} AND ${OTHER_DEVICE_SAME_KIND}
+    RETURNING c.session_id,c.login,c.application,(COALESCE(mine.user_agent,'') ~* $3) AS mobile`,[sessionToken,row.id,MOBILE_AGENT]);
+   if(rows.length)await pool.query(`INSERT INTO session_device_replacements(session_id,login,application,kind)
+    SELECT unnest($1::text[]),$2,$3,$4 ON CONFLICT(session_id) DO UPDATE SET replaced_at=NOW(),kind=EXCLUDED.kind`,
+    [rows.map(item=>item.session_id),rows[0].login,rows[0].application,rows[0].mobile?'mobile':'computer']);
+  }catch(error){console.error('The HR device rule could not be applied to an HR opening:',error.message);}
   return {grant,token:sessionToken};
  }
  const cors=(req,res)=>{

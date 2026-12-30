@@ -1,5 +1,5 @@
 import {createHash,randomBytes} from 'node:crypto';
-import {pulseApplicationProfile} from './pulse-application-identity.mjs';
+import {pulseApplicationProfile,HR_ELSEWHERE} from './pulse-application-identity.mjs';
 
 // Caliber One, one sign-in (owner, 28 Nov 2026): a person signed in to Pulse opens Pulse-II MIS and
 // HR Pulse without typing the password again, as Diesel already does. Each application keeps its own
@@ -57,7 +57,12 @@ export function installCaliberOneSignIn(app,{pool,requireSession,identity,misRed
   const row=await userRow(session),profile=row&&pulseApplicationProfile(row,'HR');
   if(!profile)return {status:403,error:'HR access is not assigned to your Pulse account. Contact your administrator.'};
   // Rides on this Pulse session, so it never ends the person's HR sign-in on another screen.
-  const {grant,token}=await identity.attachPulseSessionGrant(row,'HR',pulseToken);
+  // Refused when the login typed its password on HR Pulse's form on another device of this kind after this Pulse
+  // sign-in was made (30 Dec 2026): HR Pulse then shows its form here and says why.
+  let attached;
+  try{attached=await identity.attachPulseSessionGrant(row,'HR',pulseToken);}
+  catch(error){if(error?.code===HR_ELSEWHERE)return {status:409,error:error.message,sso:'elsewhere'};throw error;}
+  const {grant,token}=attached;
   await remember(pulseToken,'HR',token);
   const code=randomBytes(32).toString('base64url');
   await pool.query('DELETE FROM caliber_one_codes WHERE expires_at<=NOW()');
@@ -152,7 +157,7 @@ export function installCaliberOneSignIn(app,{pool,requireSession,identity,misRed
     const opened=kind==='MIS'?await openMis(signedIn.token,signedIn.session,{state:query.misState,challenge:query.misChallenge})
      :await openHr(signedIn.token,signedIn.session,{state:query.state,challenge:query.code_challenge});
     // No HR access: HR Pulse shows its own form with that message. No MIS access: the app says so.
-    if(opened.error){if(kind!=='HR')return next();target=HR_ORIGIN+'/?hrSso=noaccess';}
+    if(opened.error){if(kind!=='HR')return next();target=HR_ORIGIN+'/?hrSso='+(opened.sso||'noaccess');}
     else{target=opened.redirectUrl;req.audit=audit(req,opened.profile,kind);req.auditSessionToken=opened.token;}
    }
    if(!target)return next();
