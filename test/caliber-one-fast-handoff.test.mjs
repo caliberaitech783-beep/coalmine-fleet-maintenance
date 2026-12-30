@@ -71,6 +71,7 @@ test('a person signed in to Pulse is sent straight on to MIS, HR Pulse and Diese
   assert.equal(swapped.status,200);
   assert.equal(swapped.value.profile.permissions.application,'HR');
 
+  assert.deepEqual(await open({...diesel,login:'1'},pulse),{redirect:null,passedOn:true},'a password prompt cannot use the cookie hand-off');
   const toDiesel=await open(diesel,pulse);
   assert.equal(toDiesel.redirect.url,`https://pulse-lll.cmll.in/api/sign-in/callback?code=x&state=${state}&for=${pulse}`);
 
