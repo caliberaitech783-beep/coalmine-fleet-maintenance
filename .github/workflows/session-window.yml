@@ -1,7 +1,8 @@
 name: Check session continuity on 30 December
 on:
   push:
-    branches: [fix/pulse-session-incident]
+    branches: [azure-hosting-1.0]
+    paths: ['scripts/check-session-window.mjs']
 permissions:
   contents: read
   id-token: write
