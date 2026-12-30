@@ -1,4 +1,11 @@
 const DEFAULT_SESSION_MAX_AGE_DAYS = 7;
+// Director, 30 Dec 2026 ("one PC + one mobile", "nobody" exempt): a login stays signed in on one computer and one
+// mobile at a time in each application. A sign-in on another computer ends the login's other computers, a sign-in on
+// another mobile its other mobiles; the same browser keeps its tabs. This replaces "newest 10 sign-ins" (29 Dec 2026)
+// wherever the browser says which device it is; a sign-in with no device ID is still only under that count.
+// The same words as device-details.mjs decide what a mobile is.
+export const MOBILE_AGENT = 'Android|iPhone|iPad|iPod|Mobile';
+export const deviceKind = userAgent => new RegExp(MOBILE_AGENT, 'i').test(String(userAgent || '')) ? 'mobile' : 'computer';
 const validSessionToken = token => typeof token === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token);
 
 export function createSessionStore(pool, {
@@ -37,7 +44,20 @@ export function createSessionStore(pool, {
           [login, application, details.deviceId, token]);
         await transactionStore.create({...session, token});
         await transactionStore.touch(token, details);
+        // One computer and one mobile: this device takes the place of the login's other devices of its kind.
+        let ended = [];
+        if (login && details.deviceId) ended = (await client.query(`DELETE FROM user_current_sessions c USING auth_sessions s
+            WHERE s.session_public_id=c.session_id AND c.login=$1 AND c.application=$2 AND s.token<>$4::uuid
+              AND COALESCE(s.device_id,'')<>'' AND s.device_id<>$3
+              AND (COALESCE(s.user_agent,'') ~* $5) = ($6::text ~* $5)
+            RETURNING c.session_id`,
+          [login, application, details.deviceId, token, MOBILE_AGENT, String(details.userAgent || '')])).rows || [];
         await client.query('COMMIT');
+        // Why each ended is kept, so that device can be told (replacedByNewDevice). Only a note: a sign-in never
+        // fails because it could not be written.
+        if (ended.length) try { await pool.query(`INSERT INTO session_device_replacements(session_id,login,application,kind)
+          SELECT unnest($1::text[]),$2,$3,$4 ON CONFLICT(session_id) DO UPDATE SET replaced_at=NOW(),kind=EXCLUDED.kind`,
+          [ended.map(row => row.session_id), login, application, deviceKind(details.userAgent)]); } catch { /* the sign-in stands */ }
         return token;
       } catch (error) {
         await client.query('ROLLBACK');
@@ -74,6 +94,17 @@ export function createSessionStore(pool, {
       // Tender tracking credentials never authorize a BDMS application request.
       if(['Tender','MIS','HR'].includes(rows[0]?.permissions?.application))return null;
       return rows[0] || null;
+    },
+
+    // For the device that was signed out: which kind of device took its place, and when. Null for any other ending.
+    async replacedByNewDevice(token) {
+      if (!validSessionToken(token)) return null;
+      try {
+        const {rows} = await pool.query(`SELECT r.kind, r.replaced_at AS at FROM auth_sessions s
+          JOIN session_device_replacements r ON r.session_id=s.session_public_id
+          WHERE s.token=$1 AND NOT EXISTS(SELECT 1 FROM user_current_sessions c WHERE c.session_id=s.session_public_id)`, [token]);
+        return rows[0] ? {kind: rows[0].kind === 'mobile' ? 'mobile' : 'computer', at: new Date(rows[0].at).toISOString()} : null;
+      } catch { return null; }
     },
 
     async touch(token, {ipAddress = "", deviceId = "", userAgent = ""} = {}) {

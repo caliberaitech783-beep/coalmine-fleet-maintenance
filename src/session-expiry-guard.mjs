@@ -47,7 +47,9 @@ export function createSessionExpiryGuard({fetch: nativeFetch, getToken, onExpire
       const body = await response.json();
       if (body?.error !== EXPIRED_SESSION_MESSAGE || getToken() !== token || expiredToken === token) return false;
       expiredToken = token;
-      onExpired(token);
+      // replaced: {kind, at} when another computer or mobile took this login's place (30 Dec 2026).
+      const replaced = body?.replaced && ["computer", "mobile"].includes(body.replaced.kind) ? body.replaced : null;
+      onExpired(token, replaced);
       return true;
     } catch {
       // Offline, gateway errors, aborted or malformed validation are not proof

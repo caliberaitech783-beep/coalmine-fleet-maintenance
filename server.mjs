@@ -3049,7 +3049,12 @@ async function requireSuper(req,res,next){
 app.post('/api/session-heartbeat',async(req,res,next)=>{
   try{
     const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'').trim();
-    if(!await probeLane.run(()=>authSessionStore.get(token)))return res.status(401).json({error:'Your sign-in has expired. Please sign in again.'});
+    if(!await probeLane.run(()=>authSessionStore.get(token))){
+      // One computer and one mobile (30 Dec 2026): the device that was replaced is told so. The error words stay as
+      // they are: the browser's expiry check reads them.
+      const replaced=await probeLane.run(()=>authSessionStore.replacedByNewDevice(token)).catch(()=>null);
+      return res.status(401).json({error:'Your sign-in has expired. Please sign in again.',...(replaced?{replaced}:{})});
+    }
     req.audit=false;
     await probeLane.run(()=>authSessionStore.touch(token,sessionActivityDetails(req)));
     res.status(204).end();
