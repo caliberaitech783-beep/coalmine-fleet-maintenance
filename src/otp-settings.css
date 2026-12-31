@@ -2,6 +2,10 @@
 .otp-settings .panel {display:grid;gap:16px;margin-top:20px;padding:24px}
 .otp-settings .panel :is(h2,p) {margin:0}
 .otp-settings label {display:grid;gap:6px;font-weight:600}
-.otp-settings select {width:100%;min-width:0;padding:10px;border:1px solid #94a3b8;border-radius:8px;background:Canvas;color:CanvasText}
+.otp-settings .searchable-select-control input {width:100%;min-width:0;padding:10px;border:1px solid #94a3b8;border-radius:8px;background:Canvas;color:CanvasText}
+.otp-settings .searchable-select-menu {position:static;margin:0;max-height:none}
+.otp-settings .searchable-select-menu ul {max-height:min(260px,35dvh)}
+.otp-settings .searchable-select-menu li {font-weight:400}
+.otp-settings button:disabled {opacity:.55;cursor:not-allowed}
 .otp-settings button {justify-self:start}
 .otp-settings [role=alert] {color:#c2410c}

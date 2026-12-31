@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from 'react';
+import SearchableSelect from './searchable-select.jsx';
 import './otp-settings.css';
 
 const endpoint='/api/admin/deletion-approvers';
@@ -6,37 +7,47 @@ export default function OtpSettings({session}){
   const [users,setUsers]=useState([]);
   const [ids,setIds]=useState(['','','']);
   const [saved,setSaved]=useState([]);
-  const [busy,setBusy]=useState(true);
+  const [loading,setLoading]=useState(true);
+  const [saving,setSaving]=useState(false);
+  const [revision,reload]=useState(0);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   async function request(method,body){
-    const response=await fetch(endpoint,{method,cache:'no-store',headers:{
+    const response=await fetch(endpoint,{method,cache:'no-store',signal:AbortSignal.timeout(20000),headers:{
       Authorization:'Bearer '+session.token,'Content-Type':'application/json'
     },body:JSON.stringify(body)});
-    const data=await response.json();
+    const data=await response.json().catch(()=>null);
+    if(!data)throw new Error('Pulse did not return approval settings. Check your connection and sign-in.');
     if(!response.ok)throw new Error(data.error||'Unable to load approval settings.');
     return data;
   }
   useEffect(()=>{
     let active=true;
+    setLoading(true);setError('');setNotice('');
     request('GET').then(data=>{
       if(!active)return;
-      setUsers(data.users);
-      setSaved(data.selected);
-      if(data.selected.length)setIds(data.selected);
+      if(!Array.isArray(data.users))throw new Error('Could not load the employee list.');
+      const selection=[0,1,2].map(i=>String(data.selected?.[i]??''));
+      setUsers(data.users.map(user=>({value:String(user.id),label:user.name+' ('+user.login+')'})));
+      setSaved(selection);
+      setIds(selection);
       if(!data.configured)setNotice('Deletion is blocked until three eligible approvers are saved.');
-    }).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setBusy(false)});
+    }).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});
     return ()=>{active=false};
-  },[session.token]);
+  },[session.token,revision]);
+  const count=ids.filter(Boolean).length;
+  const canSave=!saving&&!loading&&count===3&&new Set(ids).size===3&&
+    ids.every(id=>users.some(user=>user.value===id))&&ids.some((id,i)=>saved[i]!==id);
   async function save(event){
     event.preventDefault();
-    setBusy(true);setError('');setNotice('');
+    if(!canSave)return;
+    setSaving(true);setError('');setNotice('');
     try{
       await request('PUT',{ids});
       setSaved(ids);
       setNotice('Deletion approvers saved. Pending requests need a new approval.');
     }catch(e){setError(e.message)}
-    finally{setBusy(false)}
+    finally{setSaving(false)}
   }
   return <section className="otp-settings">
     <h1>OTP settings</h1>
@@ -44,20 +55,23 @@ export default function OtpSettings({session}){
     <form onSubmit={save} className="panel">
       <h2>Deletion approvers</h2>
       <p>Select three active users with linked Telegram accounts for deletions, backup removal and cleanup. Saving changes invalidates pending approvals.</p>
-      {ids.map((id,i)=><label key={i}>Approver {i+1}
-        <select value={id} required disabled={busy} onChange={event=>{
-          setIds(ids.map((value,index)=>index===i?event.target.value:value));
-          setError('');setNotice('');
-        }}>
-          <option value="">Select an employee</option>
-          {users.map(user=><option key={user.id} value={user.id} disabled={id!==user.id&&ids.includes(user.id)}>
-            {user.name} ({user.login})
-          </option>)}
-        </select>
-      </label>)}
+      {loading?<p role="status">Loading linked employees…</p>:users.length===0?<div>
+        {!error&&<p>No eligible employees found. Check that employees are active and have connected Telegram in their Pulse profiles.</p>}
+        <button type="button" onClick={()=>reload(n=>n+1)}>Retry employee list</button>
+      </div>:<>
+        <p role="status">{users.length} eligible employees · {count} of 3 selected</p>
+        {ids.map((id,i)=><SearchableSelect key={i} label={'Approver '+(i+1)}
+          value={id} required disabled={saving} placeholder="Search by employee name or login"
+          options={users.filter(user=>user.value===id||!ids.includes(user.value))}
+          emptyText="No match. Check the spelling, Telegram connection and other selections."
+          onChange={next=>{
+            setIds(current=>current.map((value,index)=>index===i?next:value));
+            setError('');setNotice('');
+          }}/>)}
+      </>}
       {error&&<p role="alert">{error}</p>}
       {notice&&<p role="status">{notice}</p>}
-      <button className="primary" type="submit" disabled={busy||ids.includes('')||ids.every((id,i)=>saved[i]===id)}>Save approvers</button>
+      <button className="primary" type="submit" disabled={!canSave}>{saving?'Saving…':'Save approvers'}</button>
     </form>
     <div className="panel"><h2>Equipment master</h2><p>Ashish Thakur, Ritik Jagtap and Kishor Dhandre approve changes for Pulse and Pulse-II separately from deletion requests.</p></div>
   </section>;
