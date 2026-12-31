@@ -4,6 +4,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
 import {repairDriverEquipment,redeemRepairDrivers} from '../pulse-repair-drivers.mjs';
 import {buildDepartmentReports} from '../department-reports.mjs';
+import {assertDeletionSql,protectDeletionPool} from '../deletion-approval.mjs';
 
 const repairDriverSchema=readFileSync(new URL('../server.mjs',import.meta.url),'utf8')
   .match(/CREATE TABLE IF NOT EXISTS repair_driver_grants [^;]+/)[0];
@@ -34,17 +35,23 @@ test('grant is single use and scopes the response to linked equipment and allowe
   const db=new PGlite();
   t.after(()=>db.close());
   await db.exec(repairDriverSchema);
-  const redeem=endpoint(redeemRepairDrivers(db));
+  const pool=protectDeletionPool(db);
+  await db.exec(`INSERT INTO repair_driver_grants VALUES ('expired','{}',now()-interval '1 minute'),('other','{}',now()+interval '5 minutes')`);
+  const redeem=endpoint(redeemRepairDrivers(pool));
   let scope,replay;
-  const result=await repairDriverEquipment(db,equipment,['Sasti OC'],async(url,args)=>{
+  const result=await repairDriverEquipment(pool,equipment,['Sasti OC'],async(url,args)=>{
     scope=await (await redeem(url,args)).json();
     replay=await redeem(url,args);
     return {ok:true,json:async()=>[{id:'17',name:' Ravi '},{id:'18',name:'Other'}]};
   });
+  assert.equal(result.warning,'');
   assert.deepEqual(scope,{ids:['17'],sites:['sasti ob']});
+  assert.deepEqual((await pool.query('SELECT grant_hash FROM repair_driver_grants')).rows,[{grant_hash:'other'}]);
+  for(const sql of ['DELETE FROM repair_driver_grants','TRUNCATE repair_driver_grants','DELETE FROM maintenance_requests'])
+    assert.throws(()=>assertDeletionSql(sql),{status:403});
   assert.equal(replay.status,401);
   assert.deepEqual(names(result.records),['Ravi','Ravi','—']);
-  const failed=await repairDriverEquipment(db,result.records,null,async()=>({ok:false,status:503}));
+  const failed=await repairDriverEquipment(pool,result.records,null,async()=>({ok:false,status:503}));
   assert.match(failed.warning,/Pulse-II/);
   assert.deepEqual(names(failed.records),['—','—','—']);
 });
@@ -65,8 +72,9 @@ test('Pulse-II live card query and grant round trip on a local PostgreSQL fixtur
       (4,81,'Sasti OC','vehicle','2025-02-02',now(),'{"employeeName":"Deleted"}'),
       (5,81,'Majri OC','vehicle','2025-02-03',NULL,'{"employeeName":"Other site"}'),
       (6,81,'Sasti OC','vehicle','2025-02-04',NULL,'{"employeeName":" "}');`);
-  const fetchImpl=endpoint(repairDriverHandler({pool:db,fetchImpl:endpoint(redeemRepairDrivers(db))}));
-  const result=await repairDriverEquipment(db,equipment,null,fetchImpl);
+  const pool=protectDeletionPool(db);
+  const fetchImpl=endpoint(repairDriverHandler({pool:db,fetchImpl:endpoint(redeemRepairDrivers(pool))}));
+  const result=await repairDriverEquipment(pool,equipment,null,fetchImpl);
   assert.equal(result.warning,'');
   assert.deepEqual(names(result.records),['Ravi','Ravi','—']);
 });

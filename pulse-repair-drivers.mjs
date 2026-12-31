@@ -1,6 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {MIS_APPLICATION_URL} from './mis-permissions.mjs';
 import {equipmentSiteName,canonicalSiteName} from './site-location.mjs';
+import {issueRepairDriverGrantSql,redeemRepairDriverGrantSql} from './repair-driver-grant-sql.mjs';
 
 const digest=value=>createHash('sha256').update(value).digest('hex');
 
@@ -12,7 +13,7 @@ export function redeemRepairDrivers(pool){
     const grant=req.body?.grant;
     if(typeof grant!=='string'||!/^[-\w]{43}$/.test(grant))return res.status(401).end();
     try{
-      const {rows}=await pool.query('DELETE FROM repair_driver_grants WHERE grant_hash=$1 AND expires_at>NOW() RETURNING scope',[digest(grant)]);
+      const {rows}=await pool.query(redeemRepairDriverGrantSql,[digest(grant)]);
       return rows.length?res.json(rows[0].scope):res.status(401).end();
     }catch(error){next(error);}
   };
@@ -26,9 +27,7 @@ export async function repairDriverEquipment(pool,records,allowedSites=null,fetch
   try{
     if(ids.length&&sites.length){
       const grant=randomBytes(32).toString('base64url');
-      await pool.query(`WITH expired AS (DELETE FROM repair_driver_grants WHERE expires_at<=NOW())
-        INSERT INTO repair_driver_grants VALUES ($1,$2::jsonb,NOW()+interval '20 seconds')`,
-        [digest(grant),JSON.stringify({ids,sites})]);
+      await pool.query(issueRepairDriverGrantSql,[digest(grant),JSON.stringify({ids,sites})]);
       const response=await fetchImpl(MIS_APPLICATION_URL+'/api/integrations/pulse/repair-drivers',{
         method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
         headers:{'Content-Type':'application/json'},body:JSON.stringify({grant})
