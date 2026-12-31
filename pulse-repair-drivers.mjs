@@ -3,9 +3,6 @@ import {MIS_APPLICATION_URL} from './mis-permissions.mjs';
 import {equipmentSiteName,canonicalSiteName} from './site-location.mjs';
 
 const digest=value=>createHash('sha256').update(value).digest('hex');
-export const repairDriverSchema=`CREATE TABLE IF NOT EXISTS repair_driver_grants (
-  grant_hash TEXT PRIMARY KEY, scope JSONB NOT NULL, expires_at TIMESTAMPTZ NOT NULL
-)`;
 
 // The two requests can reach different Pulse workers. Redeem once, atomically.
 export function redeemRepairDrivers(pool){

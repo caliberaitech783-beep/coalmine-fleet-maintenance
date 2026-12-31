@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
-import {repairDriverEquipment,repairDriverSchema,redeemRepairDrivers} from '../pulse-repair-drivers.mjs';
+import {repairDriverEquipment,redeemRepairDrivers} from '../pulse-repair-drivers.mjs';
 import {buildDepartmentReports} from '../department-reports.mjs';
 
+const repairDriverSchema=readFileSync(new URL('../server.mjs',import.meta.url),'utf8')
+  .match(/CREATE TABLE IF NOT EXISTS repair_driver_grants [^;]+/)[0];
 const equipment=[{id:17,door:'V-775',site:'Sasti OC',logbookDriverName:'Oracle',driverName:'Master'}];
 const closed={door:'V-775',site:'Sasti OC',driverName:'Saved',closedAt:'2025-01-01 10:00'};
 function names(equipmentRecords){

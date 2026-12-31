@@ -23,7 +23,7 @@ import {prepareHrCredentials} from './hr-credentials.mjs';
 import {hrAccessManagementRequested} from './hr-permissions.mjs';
 import {installPulseApplicationIdentity,pulseLeaveProfile} from './pulse-application-identity.mjs';
 import {installMisPulseBridge} from './mis-pulse-bridge.mjs';
-import {repairDriverSchema,redeemRepairDrivers,repairDriverEquipment} from './pulse-repair-drivers.mjs';
+import {redeemRepairDrivers,repairDriverEquipment} from './pulse-repair-drivers.mjs';
 import {createBreakdownChangesReader} from './mis-breakdown-changes.mjs';
 import {createMisVehicleTransfers} from './mis-vehicle-transfer.mjs';
 import {createEquipmentMasterChanges,registerEquipmentMasterChanges} from './equipment-master-changes.mjs';
@@ -1202,7 +1202,9 @@ async function migrate(){
       value TEXT NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    ${repairDriverSchema};
+    CREATE TABLE IF NOT EXISTS repair_driver_grants (
+      grant_hash TEXT PRIMARY KEY, scope JSONB NOT NULL, expires_at TIMESTAMPTZ NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS app_settings (
       setting_key TEXT PRIMARY KEY,
       setting_value JSONB NOT NULL DEFAULT '{}'::jsonb,
