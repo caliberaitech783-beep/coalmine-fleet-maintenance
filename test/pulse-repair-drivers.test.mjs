@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+import {repairDriverEquipment,repairDriverSchema,redeemRepairDrivers} from '../pulse-repair-drivers.mjs';
+import {buildDepartmentReports} from '../department-reports.mjs';
+
+const equipment=[{id:17,door:'V-775',site:'Sasti OC',logbookDriverName:'Oracle',driverName:'Master'}];
+const closed={door:'V-775',site:'Sasti OC',driverName:'Saved',closedAt:'2025-01-01 10:00'};
+function names(equipmentRecords){
+  const report=buildDepartmentReports({equipmentRecords,requests:[closed,{...closed,closedAt:'2024-01-03 12:00'},
+    {...closed,door:'V-999',pulseIIRepairDriver:'Stale'}]}).find(r=>r.title==='Turn Around Time for Repair');
+  const column=report.columns.find(c=>c.label==='Current / Latest Driver');
+  return report.rows.map(column.value);
+}
+test('all old repairs get the same current driver, without saved or Oracle fallback',()=>{
+  assert.deepEqual(names(equipment),['—','—','—']);
+  const fleet=[{...equipment[0],pulseIIRepairDriver:'Ravi'}];
+  assert.deepEqual(names(fleet),['Ravi','Ravi','—']);
+  assert.deepEqual(names([...fleet,{...fleet[0],id:18}]),['—','—','—']);
+});
+
+function endpoint(handler){
+  return async(_url,{body})=>{
+    let status=200,value;
+    const res={set(){},status(n){status=n;return this;},end(){},json(data){value=data;}};
+    await handler({body:JSON.parse(body)},res,error=>{throw error;});
+    return {ok:status===200,status,json:async()=>value};
+  };
+}
+test('grant is single use and scopes the response to linked equipment and allowed sites',async t=>{
+  const db=new PGlite();
+  t.after(()=>db.close());
+  await db.exec(repairDriverSchema);
+  const redeem=endpoint(redeemRepairDrivers(db));
+  let scope,replay;
+  const result=await repairDriverEquipment(db,equipment,['Sasti OC'],async(url,args)=>{
+    scope=await (await redeem(url,args)).json();
+    replay=await redeem(url,args);
+    return {ok:true,json:async()=>[{id:'17',name:' Ravi '},{id:'18',name:'Other'}]};
+  });
+  assert.deepEqual(scope,{ids:['17'],sites:['sasti ob']});
+  assert.equal(replay.status,401);
+  assert.deepEqual(names(result.records),['Ravi','Ravi','—']);
+  const failed=await repairDriverEquipment(db,result.records,null,async()=>({ok:false,status:503}));
+  assert.match(failed.warning,/Pulse-II/);
+  assert.deepEqual(names(failed.records),['—','—','—']);
+});
+
+const mis=new URL('../../caliber-mis/server/routes/pulse-repair-drivers.mjs',import.meta.url);
+test('Pulse-II live card query and grant round trip on a local PostgreSQL fixture',{skip:!existsSync(mis)},async t=>{
+  const {repairDriverHandler}=await import(mis);
+  const db=new PGlite();
+  t.after(()=>db.close());
+  await db.exec(repairDriverSchema+`;
+    CREATE TABLE pulse_master_links(source_id text,local_id bigint,master_name text);
+    INSERT INTO pulse_master_links VALUES ('17',81,'Equipment master');
+    CREATE TABLE mis_log_books(id bigint,asset_id bigint,site text,book_type text,book_date date,deleted_at timestamp,data jsonb);
+    INSERT INTO mis_log_books VALUES
+      (1,81,'Sasti OC','vehicle','2024-01-01',NULL,'{"employeeName":"Older"}'),
+      (2,81,'Sasti OC','vehicle','2025-02-01',NULL,'{"employeeName":"Ravi","bookShiftCode":"S3"}'),
+      (3,81,'Sasti OC','vehicle','2025-02-01',NULL,'{"employeeName":"Late entry","bookShiftCode":"S1"}'),
+      (4,81,'Sasti OC','vehicle','2025-02-02',now(),'{"employeeName":"Deleted"}'),
+      (5,81,'Majri OC','vehicle','2025-02-03',NULL,'{"employeeName":"Other site"}'),
+      (6,81,'Sasti OC','vehicle','2025-02-04',NULL,'{"employeeName":" "}');`);
+  const fetchImpl=endpoint(repairDriverHandler({pool:db,fetchImpl:endpoint(redeemRepairDrivers(db))}));
+  const result=await repairDriverEquipment(db,equipment,null,fetchImpl);
+  assert.equal(result.warning,'');
+  assert.deepEqual(names(result.records),['Ravi','Ravi','—']);
+});

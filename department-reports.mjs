@@ -1,5 +1,5 @@
 import {requestStatusLabel} from './src/request-status.mjs';
-import {requestsWithDoorNumbers, equipmentDoorNumber} from './equipment-door.mjs';
+import {createRequestDoorResolver, createRequestEquipmentResolver, equipmentDoorNumber} from './equipment-door.mjs';
 import {indiaDateTimeEpoch} from './report-date-range.mjs';
 import {equipmentGroupValue} from './equipment-group.mjs';
 import {elapsedLabel} from './report-metrics.mjs';
@@ -96,7 +96,8 @@ export function availabilityRows(equipment, requests, from, to, now = new Date()
 }
 
 export function buildDepartmentReports({requests = [], equipmentRecords = [], transferRecords = [], shiftRecords = [], from, to, now = new Date(), showAllAcceptances = false, includeAvailabilityRows = true} = {}) {
-  requests=requestsWithDoorNumbers(requests,equipmentRecords).map(normalizeOperationalSiteFields);
+  const resolveEquipment=createRequestEquipmentResolver(equipmentRecords);
+  requests=requests.map(createRequestDoorResolver(equipmentRecords,resolveEquipment)).map(normalizeOperationalSiteFields);
   equipmentRecords=equipmentRecords.map(record=>normalizeOperationalSiteFields({...record,door:equipmentDoorNumber(record)}));
   transferRecords=transferRecords.map(normalizeOperationalSiteFields);
   const report = (category, title, description, columns, rows, dateValue = r => r.start) => ({category,title,description,columns,rows,dateValue,emptyMessage:'No matching records for this report'});
@@ -204,10 +205,14 @@ report('mis', REPORT_TITLES[3], 'TAT is first trip minus request closed. Mismatc
   for(const item of reports){
     if(withoutChassis.has(item.title))item.columns=item.columns.filter(column=>column.key!=='chassis');
     if(item.title===TICKET_ACCEPTANCE_REPORT_TITLE)item.columns=item.columns.map(column=>column.key==='difference'?{...column,label:'Delayed time'}:column);
-    if(item.title===REPORT_TITLES[0])item.columns.push(
-      col('acceptedBy','Accepted by',row=>row.acceptedBy||'Not recorded'),
-      col('closedBy','Closed by',row=>row.closedBy||'Not recorded'),
-    );
+    if(item.title===REPORT_TITLES[0]){
+      item.rows=item.rows.map(row=>({...row,pulseIIRepairDriver:resolveEquipment(row)?.pulseIIRepairDriver||'—'}));
+      item.columns.splice(2,0,col('pulseIIRepairDriver','Current / Latest Driver'));
+      item.columns.push(
+        col('acceptedBy','Accepted by',row=>row.acceptedBy||'Not recorded'),
+        col('closedBy','Closed by',row=>row.closedBy||'Not recorded'),
+      );
+    }
   }
   return reports.map(item => NON_BREAKDOWN_REPORTS.has(item.title) ? item : {...item,columns:requestShiftColumns(withBreakdownMeterColumns(item.columns,{closing:!OPEN_ONLY_REPORTS.has(item.title)}),item.rows,shiftRecords)});
 }

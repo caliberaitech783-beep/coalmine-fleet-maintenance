@@ -80,7 +80,7 @@ test('recent breakdown cases lead with status, show Pending after 24 unaccepted 
 test('maintenance reports preserve identifiers, revised chassis visibility and wrapped red flag reason',()=>{
   const reports=buildDepartmentReports({requests:[],equipmentRecords:[{door:'D1',chassisNo:'CH-1',currentLocation:'Sasti OC',model:'M1'}],now,from:'2026-09-01',to:'2026-09-07'});
   const keys=title=>reports.find(r=>r.title===title).columns.map(c=>c.key);
-  assert.deepEqual(keys('Turn Around Time for Repair'),['requestShift','site','door','equipmentGroup','model','category','acceptedAt','closedAt','closingHmr','closingKmr','tat','complaint','openingHmr','openingKmr','ref','acceptedBy','closedBy']);
+  assert.deepEqual(keys('Turn Around Time for Repair'),['requestShift','site','door','pulseIIRepairDriver','equipmentGroup','model','category','acceptedAt','closedAt','closingHmr','closingKmr','tat','complaint','openingHmr','openingKmr','ref','acceptedBy','closedBy']);
   assert.deepEqual(keys('Open Off road Cases'),['requestShift','site','door','equipmentGroup','model','category','start','days','complaint','openingHmr','openingKmr','ref','chassis']);
   assert.deepEqual(keys('Availability Report'),['site','door','equipmentGroup','model','productive','breakdown','available','percentage']);
   const availability=reports.find(r=>r.title==='Availability Report');

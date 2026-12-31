@@ -23,6 +23,7 @@ import {prepareHrCredentials} from './hr-credentials.mjs';
 import {hrAccessManagementRequested} from './hr-permissions.mjs';
 import {installPulseApplicationIdentity,pulseLeaveProfile} from './pulse-application-identity.mjs';
 import {installMisPulseBridge} from './mis-pulse-bridge.mjs';
+import {repairDriverSchema,redeemRepairDrivers,repairDriverEquipment} from './pulse-repair-drivers.mjs';
 import {createBreakdownChangesReader} from './mis-breakdown-changes.mjs';
 import {createMisVehicleTransfers} from './mis-vehicle-transfer.mjs';
 import {createEquipmentMasterChanges,registerEquipmentMasterChanges} from './equipment-master-changes.mjs';
@@ -1201,6 +1202,7 @@ async function migrate(){
       value TEXT NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ${repairDriverSchema};
     CREATE TABLE IF NOT EXISTS app_settings (
       setting_key TEXT PRIMARY KEY,
       setting_value JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -1767,6 +1769,7 @@ app.get('/api/requests/changes',requireSession,async(req,res,next)=>{
   res.json(answer);
  }catch(error){next(error)}
 });
+app.post('/api/integrations/mis/repair-drivers/redeem',redeemRepairDrivers(pool));
 installMisPulseBridge(app,{identity:misCredentialIdentity,
  // The feed and the fleet are read once per window for every Pulse-II caller (misBridgeFeedCache,
  // misBridgeFleetCache); the caller's own site scope is still applied on every call.
@@ -6106,7 +6109,7 @@ async function directorReportSourceData(){
   ]);
   return {
     requests:await attachDailyRemarks(requestsVisibleGlobally(requestRows)),
-    equipmentRecords:equipmentRows.map(({id,record_data})=>({id,...record_data})),
+    equipmentRecords:equipmentRows.map(({id,record_data})=>({...record_data,id})),
     transferRecords:transferRows.map(({id,record_data})=>({id,...record_data})),
     shiftRecords:shiftRows.map(({id,record_data})=>({id,...record_data})),
   };
@@ -6136,7 +6139,11 @@ function hierarchyRuleForDesignation(records=[],designation={}){
 
 async function publishDirectorReportFiles({baseUrl,slotKey,now=new Date(),reportTitles=null,heading="Director's Daily Report",scheduleLabel='Daily 07:00:00 PM IST',siteAccess='',eventRequest=null,window=null,sourceData:providedSource=null}){
   if(window){
-    const sourceData=providedSource||await directorReportSourceData();
+    const sourceData={...(providedSource||await directorReportSourceData())};
+    if(reportTitles?.includes('Turn Around Time for Repair')){
+      const scoped=sourceDataForSites(sourceData,siteAccess);
+      sourceData.equipmentRecords=(await repairDriverEquipment(pool,scoped.equipmentRecords)).records;
+    }
     const tables=buildSiteFleetReportTables({source:sourceData,site:siteAccess,window,reportTitles:reportTitles||[]});
     const site=displaySiteName(siteAccess);
     const title=`${site} - Consolidated fleet report`;
@@ -6158,6 +6165,9 @@ async function publishDirectorReportFiles({baseUrl,slotKey,now=new Date(),report
   }
   const selectedTitles=reportTitles?new Set(reportTitles):null;
   const sourceData=sourceDataForSites(await directorReportSourceData(),siteAccess);
+  if(!selectedTitles||selectedTitles.has('Turn Around Time for Repair')){
+    sourceData.equipmentRecords=(await repairDriverEquipment(pool,sourceData.equipmentRecords)).records;
+  }
   if(eventRequest)sourceData.requests=sourceDataForSites({requests:[eventRequest],equipmentRecords:[],transferRecords:[],shiftRecords:sourceData.shiftRecords||[]},siteAccess).requests;
   const tables=buildDirectorReportTables(sourceData).filter((table)=>!selectedTitles||selectedTitles.has(table.title));
   // Retain expired report content until OTP-approved cleanup.
@@ -8724,7 +8734,7 @@ app.get('/api/reports/master-data',requireSession,async(req,res,next)=>{
     const scope=dashboardEquipmentScope(session,user);
     if(!dashboardEquipmentScopeIsUsable(scope))return res.status(409).json({error:'No report site is assigned to this account. Contact an administrator.'});
     const {rows}=await pool.query(`SELECT id,master_name,record_data FROM master_records WHERE master_name IN ('Equipment master','Vehicle transfers','Shift Master') ORDER BY created_at ASC`);
-    const equipment=rows.filter(row=>row.master_name==='Equipment master').map(row=>({id:row.id,...row.record_data}));
+    const equipment=rows.filter(row=>row.master_name==='Equipment master').map(row=>({...row.record_data,id:row.id}));
     const transfers=rows.filter(row=>row.master_name==='Vehicle transfers').map(row=>({id:row.id,...row.record_data}));
     const shifts=rows.filter(row=>row.master_name==='Shift Master').map(row=>({id:row.id,...row.record_data}));
     const transferRecords=transfers.filter(row=>!scope.restrictToScope||[row.source,row.destination].some(site=>reportScopeIncludesSite({sites:scope.allowedSites},site)));
@@ -8739,6 +8749,11 @@ app.get('/api/reports/master-data',requireSession,async(req,res,next)=>{
           driverLookupWarning='Latest Oracle drivers are temporarily unavailable. Showing saved driver names where available.';
         }
       }else driverLookupWarning='Oracle driver lookup is not configured. Showing saved driver names where available.';
+    }
+    if(req.query.repairDrivers==='1'){
+      const drivers=await repairDriverEquipment(pool,equipmentRecords,scope.allowedSites);
+      equipmentRecords=drivers.records;
+      driverLookupWarning=[driverLookupWarning,drivers.warning].filter(Boolean).join(' ');
     }
     res.json({equipmentRecords,transferRecords,shiftRecords,driverLookupWarning});
   }catch(error){next(error)}

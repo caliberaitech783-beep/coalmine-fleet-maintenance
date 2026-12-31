@@ -8102,22 +8102,12 @@ function ReportsPage(props) {
   return <StandardReportsPage {...props} />;
 }
 function StandardReportsPage({ requests = [], activeReportCategory = "general", setActiveReportCategory = () => {}, permissions = {}, session = {} }) {
+  const [reportZipOpen, setReportZipOpen] = useState(false);
+
   const [reportMasterData,setReportMasterData] = useState({equipmentRecords:[],transferRecords:[],shiftRecords:[],loading:true,error:""});
   const {equipmentRecords,transferRecords,shiftRecords} = reportMasterData;
   const {records:lmvRequestRecords = []} = useLmvFleet(session?.token || authToken);
   const requestFleetRecords = useMemo(() => [...equipmentRecords, ...lmvRequestRecords], [equipmentRecords, lmvRequestRecords]);
-  useEffect(() => {
-    const controller = new AbortController();
-    setReportMasterData(previous => ({...previous,loading:true}));
-    fetch(`/api/reports/master-data${activeReportCategory === "vehicle-history" ? "?includeDrivers=1" : ""}`,{signal:controller.signal,cache:"no-store",headers:{Authorization:`Bearer ${session?.token || authToken}`}})
-      .then(async response => {
-        const data = await response.json();
-        if(!response.ok) throw new Error(data.error || "Could not load report master data.");
-        if(!Array.isArray(data.equipmentRecords)||!Array.isArray(data.transferRecords)) throw new Error("Invalid report master data response.");
-        if(!controller.signal.aborted) setReportMasterData({...data,loading:false,error:""});
-      }).catch(error => {if(!controller.signal.aborted) setReportMasterData({equipmentRecords:[],transferRecords:[],shiftRecords:[],loading:false,error:error.message});});
-    return () => controller.abort();
-  },[session?.token,activeReportCategory]);
   const [selectedReportByCategory, setSelectedReportByCategory] = useNavigationState("main.selectedReportByCategory", {});
   const [directorTimingOpen, setDirectorTimingOpen] = useState(false);
   const [reportScheduleScope, setReportScheduleScope] = useState("personal");
@@ -8134,7 +8124,6 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
   const [reportScheduleOwner, setReportScheduleOwner] = useState({ name: "", login: "" });
   const reportAdministrator = session?.role === "super" && session?.permissions?.adminLevel !== "Manager";
   const [reportAccess, setReportAccess] = useState({ canManageAll: reportAdministrator, allowedDesignationKeys: [], allowedReports: [] });
-  const [reportZipOpen, setReportZipOpen] = useState(false);
   const [selectedZipReports, setSelectedZipReports] = useState([]);
   const [reportZipDownloading, setReportZipDownloading] = useState(false);
   const [reportVehicleHistoryTarget, setReportVehicleHistoryTarget] = useState(null);
@@ -8416,6 +8405,22 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
   const availableReportCategories = departmentReportCategoryTabs.filter((category) => accessibleReportGroups.some((report) => report.category === category.id));
   const activeReports = accessibleReportGroups.filter((report) => report.category === activeCategory.id);
   const selectedReport = activeReports.find((report) => report.title === selectedReportByCategory[activeCategory.id]) || activeReports[0] || null;
+  const needsRepairDrivers = selectedReport?.title === "Turn Around Time for Repair" || reportZipOpen;
+  useEffect(() => {
+    const controller = new AbortController();
+    setReportMasterData(previous => ({...previous,loading:true}));
+    const params = new URLSearchParams();
+    if(activeReportCategory === "vehicle-history") params.set("includeDrivers","1");
+    if(needsRepairDrivers) params.set("repairDrivers","1");
+    fetch(`/api/reports/master-data?${params}`,{signal:controller.signal,cache:"no-store",headers:{Authorization:`Bearer ${session?.token || authToken}`}})
+      .then(async response => {
+        const data = await response.json();
+        if(!response.ok) throw new Error(data.error || "Could not load report master data.");
+        if(!Array.isArray(data.equipmentRecords)||!Array.isArray(data.transferRecords)) throw new Error("Invalid report master data response.");
+        if(!controller.signal.aborted) setReportMasterData({...data,loading:false,error:""});
+      }).catch(error => {if(!controller.signal.aborted) setReportMasterData({equipmentRecords:[],transferRecords:[],shiftRecords:[],loading:false,error:error.message});});
+    return () => controller.abort();
+  },[session?.token,activeReportCategory,needsRepairDrivers]);
   const invalidReportRange = Boolean(reportFrom && reportTo && !validReportDateRange(reportFrom, reportTo));
   const reportFromEpoch = reportFrom ? indiaDateTimeEpoch(reportFrom) : null;
   const reportToEpoch = reportTo ? indiaDateTimeEpoch(reportTo) : null;
@@ -8691,7 +8696,7 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
             </div>
             <footer>
               <button type="button" onClick={() => setReportZipOpen(false)} disabled={reportZipDownloading}>Cancel</button>
-              <button type="button" className="primary" onClick={downloadSelectedReportZip} disabled={!selectedZipReports.length || reportZipDownloading || !validReportDateRange(reportZipFrom, reportZipTo)}><Download /> {reportZipDownloading ? "Preparing ZIP..." : `Download ${selectedZipReports.length} selected`}</button>
+              <button type="button" className="primary" onClick={downloadSelectedReportZip} disabled={reportMasterData.loading || !selectedZipReports.length || reportZipDownloading || !validReportDateRange(reportZipFrom, reportZipTo)}><Download /> {reportZipDownloading ? "Preparing ZIP..." : `Download ${selectedZipReports.length} selected`}</button>
             </footer>
           </div>
         </div>,
@@ -8747,7 +8752,7 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
         <button type="button" className={offRoadAge === "all" ? "active" : ""} onClick={() => setOffRoadAge("all")}>All</button>
         <button type="button" className={offRoadAge === "ten" ? "active" : ""} onClick={() => setOffRoadAge("ten")}>10 days</button>
       </div>}
-      {selectedReport && (
+      {!(reportMasterData.loading && selectedReport?.title === "Turn Around Time for Repair") && selectedReport && (
         <ReportSection
           key={`${selectedReport.category}-${selectedReport.title}`}
           title={selectedReport.title}

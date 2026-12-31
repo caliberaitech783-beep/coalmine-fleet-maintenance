@@ -31,7 +31,7 @@ export function equipmentMasterWithDoor(record = {}) {
 
 // Build once per feed, rather than scanning the master again for every row.
 // Ambiguous identifiers are never resolved to the first matching vehicle.
-export function createRequestDoorResolver(records = []) {
+export function createRequestEquipmentResolver(records = []) {
   const index = new Map(), serialIndex = new Map();
   const add = (target, identifier, record) => {
     if (!identifier || ['na','notavailable','notapplicable','unknown','none','null'].includes(identifier)) return;
@@ -55,6 +55,16 @@ export function createRequestDoorResolver(records = []) {
       if (field!=='chassis' && site && masterSite && site!==masterSite) continue;
       // Do not infer a vehicle from a generic group or model name alone.
       if (field === 'equipment' && !/\d/.test(text(value))) continue;
+      return record;
+    }
+    return null;
+  };
+}
+
+export function createRequestDoorResolver(records = [], resolve = createRequestEquipmentResolver(records)) {
+  return (request = {}) => {
+    const record = resolve(request);
+    if (record) {
       const door = equipmentDoorNumber(record);
       return {...request, door, ...(Object.hasOwn(request, 'reportDoor') ? {reportDoor: door} : {})};
     }
