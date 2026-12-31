@@ -4,6 +4,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
 import {repairDriverEquipment,redeemRepairDrivers} from '../pulse-repair-drivers.mjs';
 import {buildDepartmentReports} from '../department-reports.mjs';
+import {readReportMasters} from '../src/read-report-masters.mjs';
 import {assertDeletionSql,protectDeletionPool} from '../deletion-approval.mjs';
 
 const repairDriverSchema=readFileSync(new URL('../server.mjs',import.meta.url),'utf8')
@@ -55,6 +56,25 @@ test('temporary failures retry once with a fresh grant and identical scope, deni
     assert.equal(Boolean(result.warning),!recovered);
     assert.deepEqual(names(result.records),recovered?['Ravi','Ravi','—']:['—','—','—']);
   }
+});
+test('slow full-fleet reads continue within a limit and stop when the report closes',async()=>{
+  const params=new URLSearchParams('repairDrivers=1');
+  const controller=new AbortController();
+  const options={signal:controller.signal};
+  const pending={status:202,ok:true,json:async()=>({repairDriversPending:true})};
+  const done={status:200,ok:true,json:async()=>({equipmentRecords:equipment,transferRecords:[]})};
+  const urls=[];
+  const result=await readReportMasters(params,options,async url=>{
+    urls.push(url);
+    return urls.length===1?{status:504}:url.includes('waitForRepairDrivers')?pending:done;
+  });
+  assert.equal(urls.length,4);
+  assert.equal(result.equipmentRecords,equipment);
+  assert.equal(urls.at(-1),'/api/reports/master-data?repairDrivers=1');
+  await assert.rejects(readReportMasters(params,options,async()=>{controller.abort();return pending;}),{name:'AbortError'});
+  const timed=await repairDriverEquipment({query:async()=>{}},equipment,null,async()=>{throw new DOMException('timeout','TimeoutError')});
+  assert.equal(timed.timedOut,true);
+  assert.deepEqual(names(timed.records),['—','—','—']);
 });
 test('grant is single use and scopes the response to linked equipment and allowed sites',async t=>{
   const db=new PGlite();

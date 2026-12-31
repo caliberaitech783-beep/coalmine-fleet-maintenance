@@ -151,6 +151,7 @@ import { elapsedLabel, elapsedMilliseconds } from "../report-metrics.mjs";
 import { indiaDateTimeEpoch, indiaDateTimeInputValue, reportRowsWithinRange, validReportDateRange } from "../report-date-range.mjs";
 import { IN_OUT_REPORT_TITLE } from "../in-out-report.mjs";
 import { buildDepartmentReports, TICKET_ACCEPTANCE_REPORT_TITLE } from "../department-reports.mjs";
+import { readReportMasters } from "./read-report-masters.mjs";
 import { stageTimingRow, slowestStageGap } from "../stage-timing-report.mjs";
 import { HIERARCHY_REPORTS, HIERARCHY_REPORT_GROUPS, HIERARCHY_REPORT_TITLES, HIERARCHY_REPORT_CODES, normalizeHierarchyReportAccess } from "../hierarchy-report-catalogue.mjs";
 import { reportTime12 } from "../report-time-format.mjs";
@@ -8412,11 +8413,8 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
     const params = new URLSearchParams();
     if(activeReportCategory === "vehicle-history") params.set("includeDrivers","1");
     if(needsRepairDrivers) params.set("repairDrivers","1");
-    fetch(`/api/reports/master-data?${params}`,{signal:controller.signal,cache:"no-store",headers:{Authorization:`Bearer ${session?.token || authToken}`}})
-      .then(async response => {
-        const data = await response.json();
-        if(!response.ok) throw new Error(data.error || "Could not load report master data.");
-        if(!Array.isArray(data.equipmentRecords)||!Array.isArray(data.transferRecords)) throw new Error("Invalid report master data response.");
+    readReportMasters(params,{signal:controller.signal,cache:"no-store",headers:{Authorization:`Bearer ${session?.token || authToken}`}})
+      .then(data => {
         if(!controller.signal.aborted) setReportMasterData({...data,loading:false,error:""});
       }).catch(error => {if(!controller.signal.aborted) setReportMasterData({equipmentRecords:[],transferRecords:[],shiftRecords:[],loading:false,error:error.message});});
     return () => controller.abort();
@@ -8740,7 +8738,7 @@ function StandardReportsPage({ requests = [], activeReportCategory = "general", 
       </div> : <div className="reports-section reports-empty-definition">
         <div className="reports-section-heading"><div><h2>{activeCategory.label}</h2><p>No reports are assigned to this profile in this category.</p></div></div>
       </div>}
-      {reportMasterData.loading && <p role="status">Loading report master data…</p>}
+      {reportMasterData.loading && <p role="status">{needsRepairDrivers ? "Loading latest drivers from Pulse-II…" : "Loading report master data…"}</p>}
       {reportMasterData.error && <p role="alert">{reportMasterData.error}</p>}
       {reportMasterData.driverLookupWarning && <p role="status">{reportMasterData.driverLookupWarning}</p>}
       {selectedReport && <ReportPeriodFilter from={reportFrom} to={reportTo} onApply={(from,to)=>{setReportFrom(from);setReportTo(to);}} />}

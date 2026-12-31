@@ -8754,6 +8754,9 @@ app.get('/api/reports/master-data',requireSession,async(req,res,next)=>{
     }
     if(req.query.repairDrivers==='1'){
       const drivers=await repairDriverEquipment(pool,equipmentRecords,scope.allowedSites);
+      if(drivers.timedOut&&req.query.waitForRepairDrivers==='1'){
+        return res.status(202).json({repairDriversPending:true});
+      }
       equipmentRecords=drivers.records;
       driverLookupWarning=[driverLookupWarning,drivers.warning].filter(Boolean).join(' ');
     }

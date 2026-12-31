@@ -46,7 +46,7 @@ export async function repairDriverEquipment(pool,records,allowedSites=null,fetch
   const ids=records.map(row=>String(row.id)).filter(id=>/^\d+$/.test(id));
   const sites=[...new Set((allowedSites??records.map(equipmentSiteName)).map(canonicalSiteName).filter(Boolean))];
   const names=new Map();
-  let warning='';
+  let warning='',timedOut=false;
   try{
     if(ids.length&&sites.length){
       const rows=await readDrivers(pool,JSON.stringify({ids,sites}),fetchImpl);
@@ -55,8 +55,9 @@ export async function repairDriverEquipment(pool,records,allowedSites=null,fetch
     }
   }catch(error){
     names.clear();
+    timedOut=error.name==='TimeoutError'||[408,504].includes(error.status);
     console.warn('Repair driver lookup failed',error.message);
     warning='Latest Pulse-II drivers are temporarily unavailable. Reopen the report to retry.';
   }
-  return {records:records.map(row=>({...row,pulseIIRepairDriver:names.get(String(row.id))||''})),warning};
+  return {records:records.map(row=>({...row,pulseIIRepairDriver:names.get(String(row.id))||''})),warning,timedOut};
 }
