@@ -19,6 +19,29 @@ export function redeemRepairDrivers(pool){
   };
 }
 
+async function readDrivers(pool,scope,fetchImpl){
+  // A slow first read can still finish in Pulse-II's report lane. A retry
+  // can join that read, but must always have its own single-use grant.
+  for(let attempt=0;attempt<2;attempt++){
+    const grant=randomBytes(32).toString('base64url');
+    await pool.query(issueRepairDriverGrantSql,[digest(grant),scope]);
+    try{
+      const response=await fetchImpl(MIS_APPLICATION_URL+'/api/integrations/pulse/repair-drivers',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(attempt===0?15000:10000),
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({grant})
+      });
+      if(response.ok)return await response.json();
+      await response.body?.cancel();
+      throw Object.assign(new Error('Pulse-II returned '+response.status),{status:response.status});
+    }catch(error){
+      const transient=[408,500,502,503,504].includes(error.status)||
+        error.name==='TimeoutError'||['ECONNRESET','ETIMEDOUT','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT'].includes(error.cause?.code);
+      if(attempt||!transient)throw error;
+      console.warn('Retrying temporary Pulse-II driver lookup failure',error.message);
+    }
+  }
+}
+
 export async function repairDriverEquipment(pool,records,allowedSites=null,fetchImpl=fetch){
   const ids=records.map(row=>String(row.id)).filter(id=>/^\d+$/.test(id));
   const sites=[...new Set((allowedSites??records.map(equipmentSiteName)).map(canonicalSiteName).filter(Boolean))];
@@ -26,14 +49,7 @@ export async function repairDriverEquipment(pool,records,allowedSites=null,fetch
   let warning='';
   try{
     if(ids.length&&sites.length){
-      const grant=randomBytes(32).toString('base64url');
-      await pool.query(issueRepairDriverGrantSql,[digest(grant),JSON.stringify({ids,sites})]);
-      const response=await fetchImpl(MIS_APPLICATION_URL+'/api/integrations/pulse/repair-drivers',{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({grant})
-      });
-      if(!response.ok)throw new Error('Pulse-II returned '+response.status);
-      const rows=await response.json();
+      const rows=await readDrivers(pool,JSON.stringify({ids,sites}),fetchImpl);
       if(!Array.isArray(rows))throw new Error('Invalid Pulse-II driver response');
       for(const row of rows)if(typeof row?.name==='string')names.set(String(row.id),row.name.trim());
     }

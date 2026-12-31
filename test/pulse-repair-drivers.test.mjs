@@ -31,6 +31,31 @@ function endpoint(handler){
     return {ok:status===200,status,json:async()=>value};
   };
 }
+test('temporary failures retry once with a fresh grant and identical scope, denials fail closed',async()=>{
+  for(const failure of [503,'timeout',403,401,'outage']){
+    const scopes=[],grants=[],urls=[];
+    const pool={query:async(sql,args)=>scopes.push(args[1])};
+    const result=await repairDriverEquipment(pool,equipment,['Sasti OC'],async(url,args)=>{
+      urls.push(url);
+      grants.push(JSON.parse(args.body).grant);
+      if(failure==='outage')return {ok:false,status:503};
+      if(grants.length===1){
+        if(failure==='timeout')throw new DOMException('timeout','TimeoutError');
+        return {ok:false,status:failure};
+      }
+      return {ok:true,json:async()=>[{id:'17',name:'Ravi'}]};
+    });
+    const attempts=[401,403].includes(failure)?1:2;
+    assert.equal(grants.length,attempts);
+    assert.equal(new Set(grants).size,attempts);
+    assert.equal(new Set(scopes).size,1);
+    assert.equal(scopes.length,attempts);
+    assert.equal(new Set(urls).size,1);
+    const recovered=failure===503||failure==='timeout';
+    assert.equal(Boolean(result.warning),!recovered);
+    assert.deepEqual(names(result.records),recovered?['Ravi','Ravi','—']:['—','—','—']);
+  }
+});
 test('grant is single use and scopes the response to linked equipment and allowed sites',async t=>{
   const db=new PGlite();
   t.after(()=>db.close());
