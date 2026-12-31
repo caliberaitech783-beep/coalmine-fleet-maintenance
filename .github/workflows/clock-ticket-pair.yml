@@ -1,0 +1,26 @@
+name: Reconcile two December clock test tickets
+on:
+  push:
+    branches: [azure-hosting-1.0]
+    paths: ['test/clock-ticket-pair.json']
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: coalmine-fleet-production
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22.x"
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_8EC4CD9D1EEF4C5FBC24D96A16BD3880 }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_1D33A1D8AAEB4638B2DA49BF9F257B08 }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_1CF007C6A6C04A10855D16EB25E5D816 }}
+      - run: node scripts/clock-ticket-pair.mjs
