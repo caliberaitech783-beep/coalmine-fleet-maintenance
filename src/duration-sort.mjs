@@ -12,6 +12,8 @@ export function isDurationColumn(label = "", key = "") {
 }
 
 export function defaultDurationSort(columns = []) {
+  const preferred = columns.find(column => column.defaultSort);
+  if (preferred) return { key: preferred.key, direction: preferred.defaultSort };
   const durations = columns.filter((column) => isDurationColumn(column.label, column.key));
   const column = durations.find((column) => ["breakdowndays", "days"].includes(String(column.key).toLowerCase()) || /^(days of (?:breakdown|bd)|bd days\s*\/\s*hrs|(?:breakdown|bd) (?:hrs|hours))$/i.test(String(column.label).trim())) || durations[0];
   return column ? { key: column.key, direction: "desc" } : { key: "", direction: "asc" };

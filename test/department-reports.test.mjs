@@ -264,3 +264,15 @@ test('unverified cases delay counts hours and minutes since closure, then days o
     assert.equal(cell(report,'delay',{closedAt}),expected,closedAt);
   }
 });
+
+test('repair TAT defaults to newest acceptance across shifts and years, with missing timestamps last', async () => {
+  const {defaultDurationSort} = await import('../src/duration-sort.mjs');
+  const closedAt = '2027-01-02 12:00:00';
+  const requests = ['', '2026-12-31 23:59:59', '2027-01-01 04:00:14', '2027-01-01 04:00:15', 'invalid']
+    .map((acceptedAt,index) => ({acceptedAt,closedAt,ref:String(index)}));
+  const report = build(requests).find(item => item.title === DEPARTMENT_REPORT_TITLES[0]);
+  assert.deepEqual(defaultDurationSort(report.columns), {key:'acceptedAt',direction:'desc'});
+  assert.deepEqual(report.rows.map(row => row.ref), ['3','2','1','0','4']);
+  const stamp = report.columns.find(column => column.key === 'acceptedAt').sortValue;
+  assert.equal(stamp(report.rows[0]) - stamp(report.rows[1]), 1000);
+});
