@@ -110,7 +110,7 @@ export function buildDepartmentReports({requests = [], equipmentRecords = [], tr
     const stamp = indiaDateTimeEpoch(acceptanceTime(row));
     return Number.isFinite(stamp) ? stamp : Number.MIN_SAFE_INTEGER;
   };
-  const latestAccepted = [...finished].sort((a,b) => acceptanceStamp(b) - acceptanceStamp(a));
+  const latestAccepted = finished.slice().sort((a,b) => acceptanceStamp(b) - acceptanceStamp(a));
   const reports = [
     // Maintenance reports lead with Location and Door no.; chassis closes the row.
     report('maintenance', REPORT_TITLES[0], 'Maintenance acceptance to repair closure. TAT = Repair Closed Date & Time minus Maintenance Acceptance Date & Time.', [...maintenanceLead,{...col('acceptedAt','Maintenance Acceptance Date & Time',r => shiftTime(r,acceptanceTime(r),'Not accepted')),sortValue:acceptanceStamp,defaultSort:'desc'},col('closedAt','Rep. Closed',r => shiftTime(r,r.closedAt)),col('tat','TAT',r => duration(acceptanceTime(r),r.closedAt)),base[4],ref,ids[1]], latestAccepted, r => r.closedAt),

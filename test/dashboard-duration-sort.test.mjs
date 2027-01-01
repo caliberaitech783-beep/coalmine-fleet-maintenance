@@ -166,7 +166,7 @@ test("audit duration defaults use raw milliseconds instead of formatted text", (
 
 test("generated duration reports all receive a descending default, including differently named duration columns", () => {
   const reports = buildDepartmentReports();
-  for (const [title, key] of [["Turn Around Time for Repair", "tat"], ["Open Off road Cases", "days"], ["Availability Report", "breakdown"], ["30 Min. Mismatch", "difference"], ["Unverified Cases", "delay"], ["MIS Turn Around Time", "closeToMis"], ["Ticket Acceptance from Maintenance (Timelinewise)", "difference"], ["Maintenance Status Pending", "delay"], ["Vehicle Arrival Red Flag Report", "flagWaitingTime"], ["Summary Report", "waitingTat"]]) {
+  for (const [title, key] of [["Turn Around Time for Repair", "acceptedAt"], ["Open Off road Cases", "days"], ["Availability Report", "breakdown"], ["30 Min. Mismatch", "difference"], ["Unverified Cases", "delay"], ["MIS Turn Around Time", "closeToMis"], ["Ticket Acceptance from Maintenance (Timelinewise)", "difference"], ["Maintenance Status Pending", "delay"], ["Vehicle Arrival Red Flag Report", "flagWaitingTime"], ["Summary Report", "waitingTat"]]) {
     const report = reports.find(report => report.title === title);
     assert.ok(report, title);
     assert.deepEqual(defaultDurationSort(report.columns), { key, direction: "desc" }, title);
